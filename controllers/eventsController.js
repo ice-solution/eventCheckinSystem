@@ -440,7 +440,8 @@ exports.copyEvent = async (req, res) => {
             if (Array.isArray(seating.tables)) {
                 seating.tables = seating.tables.map((t) => ({
                     ...t,
-                    userIds: []
+                    userIds: [],
+                    seatStartByUserId: {}
                 }));
             }
         }
@@ -7609,7 +7610,15 @@ function pruneSeatingOrphanUserIds(seating, users) {
                 : (Array.isArray(t.userIds) ? t.userIds : [])
                     .map((id) => String(id))
                     .filter((id) => userIdSet.has(id));
-            return { ...t, userIds };
+            const startsIn = (t.seatStartByUserId && typeof t.seatStartByUserId === 'object')
+                ? t.seatStartByUserId
+                : {};
+            const seatStartByUserId = {};
+            userIds.forEach((id) => {
+                const n = parseInt(startsIn[id], 10);
+                if (Number.isFinite(n) && n >= 1) seatStartByUserId[id] = n;
+            });
+            return { ...t, userIds, seatStartByUserId };
         })
         : [];
     return {
@@ -7690,7 +7699,11 @@ exports.saveSeatingArrangementApi = async (req, res) => {
             const shape = normalizeShape(t.shape);
             const isProp = shape === 'prop';
             const rawUids = isProp ? [] : (Array.isArray(t.userIds) ? t.userIds : []);
+            const startsIn = (!isProp && t.seatStartByUserId && typeof t.seatStartByUserId === 'object')
+                ? t.seatStartByUserId
+                : {};
             const uids = [];
+            const seatStartByUserId = {};
             for (let i = 0; i < rawUids.length; i++) {
                 const uid = String(rawUids[i]);
                 if (!userIdSet.has(uid)) {
@@ -7702,6 +7715,8 @@ exports.saveSeatingArrangementApi = async (req, res) => {
                 }
                 assigned.add(uid);
                 uids.push(uid);
+                const sn = parseInt(startsIn[uid], 10);
+                if (Number.isFinite(sn) && sn >= 1) seatStartByUserId[uid] = sn;
             }
             if (!isProp) {
                 const cap = Math.max(1, parseInt(t.capacity, 10) || 10);
@@ -7726,7 +7741,8 @@ exports.saveSeatingArrangementApi = async (req, res) => {
                 x: typeof t.x === 'number' ? t.x : parseFloat(t.x) || 48,
                 y: typeof t.y === 'number' ? t.y : parseFloat(t.y) || 48,
                 capacity: isProp ? 0 : Math.max(1, parseInt(t.capacity, 10) || 10),
-                userIds: uids
+                userIds: uids,
+                seatStartByUserId
             });
         }
 

@@ -196,7 +196,9 @@ const eventSchema = new mongoose.Schema({
             x: { type: Number, default: 48 },
             y: { type: Number, default: 48 },
             capacity: { type: Number, default: 10 },
-            userIds: [{ type: String }]
+            userIds: [{ type: String }],
+            /** 每位來賓主座位（1-based）；移除中間位會留空，唔會自動前移 */
+            seatStartByUserId: { type: mongoose.Schema.Types.Mixed, default: {} }
         }]
     },
     // 附件列表

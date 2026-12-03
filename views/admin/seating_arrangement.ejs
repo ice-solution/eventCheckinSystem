@@ -39,7 +39,18 @@
         min-height: 600px;
         background: transparent;
     }
-    .guest-group-title { font-size: 13px; font-weight: 600; color: #495057; margin: 12px 0 6px; padding-bottom: 4px; border-bottom: 1px solid #dee2e6; }
+    .guest-group { margin: 10px 0 8px; border: 1px solid #e9ecef; border-radius: 8px; background: #fff; overflow: hidden; }
+    .guest-group-title {
+        width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        font-size: 13px; font-weight: 600; color: #495057; margin: 0; padding: 8px 10px;
+        border: none; background: #f1f3f5; cursor: pointer; text-align: left;
+    }
+    .guest-group-title:hover { background: #e9ecef; }
+    .guest-group-title .gg-meta { color: #6c757d; font-weight: 500; font-size: 12px; white-space: nowrap; }
+    .guest-group-title .gg-chevron { font-size: 11px; color: #868e96; transition: transform .15s ease; }
+    .guest-group.is-collapsed .gg-chevron { transform: rotate(-90deg); }
+    .guest-group-body { padding: 8px; }
+    .guest-group.is-collapsed .guest-group-body { display: none; }
     .guest-row {
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
         padding: 6px 8px; margin-bottom: 6px; background: #fff; border: 1px solid #e9ecef; border-radius: 6px;
@@ -563,6 +574,8 @@
     const _SA = {
         unfilledCategory: '<%= t("seating.unfilledCategory") %>',
         noUnassigned: '<%= t("seating.noUnassigned") %>',
+        groupCollapseHint: '<%= t("seating.groupCollapseHint") %>',
+        groupCountLabel: '<%= t("seating.groupCountLabel") %>',
         yesNoFilterHint: '<%= t("seating.yesNoFilterHint") %>',
         yesNoShowAll: '<%= t("seating.yesNoShowAll") %>',
         unassignedStat: '<%= t("seating.unassignedStat") %>',
@@ -671,7 +684,16 @@
                     x: t.x,
                     y: t.y,
                     capacity: shape === 'prop' ? 0 : (t.capacity || 10),
-                    userIds: shape === 'prop' ? [] : (t.userIds || [])
+                    userIds: shape === 'prop' ? [] : (t.userIds || []).map(String),
+                    seatStartByUserId: shape === 'prop' ? {} : (function(m) {
+                        var out = {};
+                        if (!m || typeof m !== 'object') return out;
+                        Object.keys(m).forEach(function(k) {
+                            var n = parseInt(m[k], 10);
+                            if (Number.isFinite(n) && n >= 1) out[String(k)] = n;
+                        });
+                        return out;
+                    })(t.seatStartByUserId)
                 };
             });
         }
@@ -691,6 +713,7 @@
     var DEFAULT_CANVAS_ZOOM = 85;
     var MIN_CANVAS_ZOOM = 25;
     var swapPick = null; // { tableId, uid }
+    var collapsedGuestGroups = {}; // category key -> true when collapsed
 
     function getCanvasZoom() {
         var v = parseInt($canvasZoom.value, 10);
@@ -800,6 +823,99 @@
         (t.userIds || []).forEach(uid => { s += seatsForUser(uid); });
         return s;
     }
+
+    /** 佔用遮罩（可排除某些 uid，方便檢查／掉位） */
+    function buildOccupancyMask(t, excludeUids) {
+        var cap = Math.max(1, parseInt(t.capacity, 10) || 10);
+        var mask = new Array(cap + 1); // 1-based
+        var i;
+        for (i = 1; i <= cap; i++) mask[i] = false;
+        var exclude = {};
+        (excludeUids || []).forEach(function(id) { exclude[String(id)] = true; });
+        var starts = t.seatStartByUserId || {};
+        (t.userIds || []).forEach(function(uid) {
+            uid = String(uid);
+            if (exclude[uid]) return;
+            var start = parseInt(starts[uid], 10);
+            var need = seatsForUser(uid);
+            if (!Number.isFinite(start) || start < 1) return;
+            var k;
+            for (k = 0; k < need; k++) {
+                var seat = start + k;
+                if (seat >= 1 && seat <= cap) mask[seat] = true;
+            }
+        });
+        return mask;
+    }
+
+    function isBlockFree(mask, start, need, cap) {
+        if (!start || start < 1 || start + need - 1 > cap) return false;
+        var k;
+        for (k = 0; k < need; k++) {
+            if (mask[start + k]) return false;
+        }
+        return true;
+    }
+
+    /** 搵第一個夠大嘅連續空位；preferredStart 優先 */
+    function findFreeSeatBlock(t, need, preferredStart, excludeUids) {
+        var cap = Math.max(1, parseInt(t.capacity, 10) || 10);
+        var mask = buildOccupancyMask(t, excludeUids);
+        var pref = parseInt(preferredStart, 10);
+        if (Number.isFinite(pref) && isBlockFree(mask, pref, need, cap)) return pref;
+        var start;
+        for (start = 1; start <= cap - need + 1; start++) {
+            if (isBlockFree(mask, start, need, cap)) return start;
+        }
+        return null;
+    }
+
+    /** 舊資料未有 seatStart：按而家 userIds 順序密排一次，之後就固定 */
+    function ensureSeatStartsForTable(t) {
+        if (!t || t.shape === 'prop') {
+            if (t) t.seatStartByUserId = {};
+            return t;
+        }
+        if (!t.seatStartByUserId || typeof t.seatStartByUserId !== 'object') t.seatStartByUserId = {};
+        var starts = t.seatStartByUserId;
+        var uids = (t.userIds || []).map(String);
+        t.userIds = uids;
+        Object.keys(starts).forEach(function(uid) {
+            if (uids.indexOf(uid) < 0) delete starts[uid];
+        });
+        var missing = uids.filter(function(uid) {
+            var n = parseInt(starts[uid], 10);
+            return !(Number.isFinite(n) && n >= 1);
+        });
+        if (missing.length === uids.length && uids.length > 0) {
+            // 全部未有固定位 → 一次過密排遷移
+            var pos = 1;
+            uids.forEach(function(uid) {
+                starts[uid] = pos;
+                pos += seatsForUser(uid);
+            });
+            return t;
+        }
+        missing.forEach(function(uid) {
+            var need = seatsForUser(uid);
+            var start = findFreeSeatBlock(t, need, null, [uid]);
+            if (start) starts[uid] = start;
+        });
+        return t;
+    }
+
+    function assignGuestToTable(t, uid, preferredSeat) {
+        uid = String(uid || '');
+        if (!uid || !t || t.shape === 'prop') return false;
+        ensureSeatStartsForTable(t);
+        if ((t.userIds || []).indexOf(uid) >= 0) return false;
+        var need = seatsForUser(uid);
+        var start = findFreeSeatBlock(t, need, preferredSeat, [uid]);
+        if (!start) return false;
+        t.userIds = (t.userIds || []).concat([uid]);
+        t.seatStartByUserId[uid] = start;
+        return true;
+    }
     function findUser(uid) {
         return users.find(u => u._id === uid);
     }
@@ -878,8 +994,19 @@
         const keys = Object.keys(groups).sort((a, b) => a.localeCompare(b, 'zh-HK'));
 
         let html = '<div class="stat-line" id="statUnassignedInner"></div>';
+        if (keys.length) {
+            html += '<div class="text-muted small mb-2">' + escapeHtml(_SA.groupCollapseHint || '') + '</div>';
+        }
         keys.forEach(k => {
-            html += '<div class="guest-group-title">' + escapeHtml(k) + '</div>';
+            const collapsed = !!collapsedGuestGroups[k];
+            const countLabel = String(_SA.groupCountLabel || '{count}')
+                .replace('{count}', String(groups[k].length));
+            html += '<div class="guest-group' + (collapsed ? ' is-collapsed' : '') + '" data-group-key="' + escapeAttr(k) + '">';
+            html += '<button type="button" class="guest-group-title" title="' + escapeAttr(_SA.groupCollapseHint || '') + '">' +
+                '<span>' + escapeHtml(k) + '</span>' +
+                '<span class="gg-meta">' + escapeHtml(countLabel) +
+                ' <span class="gg-chevron">▼</span></span></button>';
+            html += '<div class="guest-group-body">';
             groups[k].forEach(u => {
                 const uid = u._id;
                 const comp = parseInt(state.companionByUserId[uid], 10) || 0;
@@ -896,8 +1023,21 @@
                     '<button type="button" data-d="1">+</button>' +
                     '</div></div>';
             });
+            html += '</div></div>';
         });
         $guestMount.innerHTML = html || '<p class="text-muted small">' + _SA.noUnassigned + '</p>';
+
+        $guestMount.querySelectorAll('.guest-group-title').forEach(function(btn) {
+            btn.addEventListener('click', function(ev) {
+                ev.preventDefault();
+                var group = btn.closest('.guest-group');
+                if (!group) return;
+                var key = group.getAttribute('data-group-key') || '';
+                group.classList.toggle('is-collapsed');
+                if (group.classList.contains('is-collapsed')) collapsedGuestGroups[key] = true;
+                else delete collapsedGuestGroups[key];
+            });
+        });
 
         function applyCompanionValue(uid, raw) {
             var v = parseInt(raw, 10);
@@ -1040,16 +1180,32 @@
             if (t.shape === 'prop') {
                 t.capacity = 0;
                 t.userIds = [];
+                t.seatStartByUserId = {};
                 t.propType = t.propType || 'other';
                 return;
             }
             var cap = Math.max(1, parseInt(t.capacity, 10) || 10);
             t.capacity = cap;
-            var used = tableSeatsUsed(t);
-            while (used > cap && (t.userIds || []).length > 0) {
-                t.userIds.pop();
-                used = tableSeatsUsed(t);
-            }
+            ensureSeatStartsForTable(t);
+            // 縮細座位時：清走超出範圍／撞位嘅來賓（由最大座號開始）
+            var starts = t.seatStartByUserId || {};
+            var sorted = (t.userIds || []).slice().sort(function(a, b) {
+                return (parseInt(starts[b], 10) || 0) - (parseInt(starts[a], 10) || 0);
+            });
+            sorted.forEach(function(uid) {
+                var start = parseInt(starts[uid], 10);
+                var need = seatsForUser(uid);
+                if (!Number.isFinite(start) || start < 1 || start + need - 1 > cap) {
+                    t.userIds = (t.userIds || []).filter(function(id) { return id !== uid; });
+                    delete starts[uid];
+                    return;
+                }
+                var mask = buildOccupancyMask(t, [uid]);
+                if (!isBlockFree(mask, start, need, cap)) {
+                    t.userIds = (t.userIds || []).filter(function(id) { return id !== uid; });
+                    delete starts[uid];
+                }
+            });
         });
     }
 
@@ -1077,28 +1233,39 @@
     }
 
     function buildSeatSlots(t, cap) {
+        ensureSeatStartsForTable(t);
         var slots = [];
         var i;
         for (i = 0; i < cap; i++) slots.push({ kind: 'empty', seatNo: i + 1 });
-        var pos = 0;
-        var uids = t.userIds || [];
-        for (i = 0; i < uids.length; i++) {
-            var uid = uids[i];
+        var starts = t.seatStartByUserId || {};
+        (t.userIds || []).forEach(function(uid) {
+            uid = String(uid);
+            var start = parseInt(starts[uid], 10);
             var need = seatsForUser(uid);
-            if (pos + need > cap) break;
-            slots[pos] = { kind: 'guest', uid: uid, seatNo: pos + 1, seatFrom: pos + 1, seatTo: pos + need };
+            if (!Number.isFinite(start) || start < 1 || start + need - 1 > cap) return;
+            var idx = start - 1;
+            // 若與已放置嘅位撞車，略過（validate 會再清）
             var k;
+            for (k = 0; k < need; k++) {
+                if (slots[idx + k] && slots[idx + k].kind !== 'empty') return;
+            }
+            slots[idx] = {
+                kind: 'guest',
+                uid: uid,
+                seatNo: start,
+                seatFrom: start,
+                seatTo: start + need - 1
+            };
             for (k = 1; k < need; k++) {
-                slots[pos + k] = {
+                slots[idx + k] = {
                     kind: 'companion',
                     forUid: uid,
                     idx: k,
-                    seatNo: pos + k + 1,
-                    ownerSeatNo: pos + 1
+                    seatNo: start + k,
+                    ownerSeatNo: start
                 };
             }
-            pos += need;
-        }
+        });
         return slots;
     }
 
@@ -1213,21 +1380,38 @@
     }
 
     function unassignGuestFromTable(t, uid) {
+        uid = String(uid || '');
         if (swapPick && swapPick.uid === uid) clearSwapPick();
-        t.userIds = (t.userIds || []).filter(function(id) { return id !== uid; });
+        t.userIds = (t.userIds || []).filter(function(id) { return String(id) !== uid; });
+        if (t.seatStartByUserId && Object.prototype.hasOwnProperty.call(t.seatStartByUserId, uid)) {
+            delete t.seatStartByUserId[uid];
+        }
+        // 唔會前移其他人：例如拎走 37，38 仍然係 38，37 留空
         showErr('');
         renderGuestList();
         renderTables();
     }
 
     function swapGuestsOnTable(t, uidA, uidB) {
-        var ids = (t.userIds || []).slice();
+        ensureSeatStartsForTable(t);
+        uidA = String(uidA); uidB = String(uidB);
+        var ids = (t.userIds || []).map(String);
         var iA = ids.indexOf(uidA);
         var iB = ids.indexOf(uidB);
         if (iA < 0 || iB < 0 || iA === iB) return false;
-        ids[iA] = uidB;
-        ids[iB] = uidA;
-        t.userIds = ids;
+        var starts = t.seatStartByUserId || {};
+        var startA = parseInt(starts[uidA], 10);
+        var startB = parseInt(starts[uidB], 10);
+        var needA = seatsForUser(uidA);
+        var needB = seatsForUser(uidB);
+        var cap = Math.max(1, parseInt(t.capacity, 10) || 10);
+        if (!Number.isFinite(startA) || !Number.isFinite(startB)) return false;
+        // 暫時移走兩人，檢查互換起始位後會唔會出界／撞其他人
+        var mask = buildOccupancyMask(t, [uidA, uidB]);
+        if (!isBlockFree(mask, startB, needA, cap)) return false;
+        if (!isBlockFree(mask, startA, needB, cap)) return false;
+        starts[uidA] = startB;
+        starts[uidB] = startA;
         return true;
     }
 
@@ -1294,7 +1478,8 @@
             x: pos.x,
             y: pos.y,
             capacity: isProp ? 0 : (sh === 'row' ? 12 : 10),
-            userIds: []
+            userIds: [],
+            seatStartByUserId: {}
         });
         renderTables();
     }
@@ -1589,6 +1774,31 @@
                     slotEl.className = 'rt-slot empty';
                     slotEl.title = _SA.emptySlotTitle.replace('{num}', seatNo);
                     slotEl.appendChild(badge);
+                    (function(targetSeat) {
+                        slotEl.addEventListener('dragover', function(e) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            div.classList.add('drag-over');
+                        });
+                        slotEl.addEventListener('dragleave', function(e) {
+                            e.stopPropagation();
+                        });
+                        slotEl.addEventListener('drop', function(e) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            div.classList.remove('drag-over');
+                            var dropUid = e.dataTransfer.getData('text/user-id');
+                            if (!dropUid) return;
+                            if (!assignGuestToTable(t, dropUid, targetSeat)) {
+                                showErr(_SA.tableFullError);
+                                setTimeout(function() { showErr(''); }, 3500);
+                                return;
+                            }
+                            showErr('');
+                            renderGuestList();
+                            renderTables();
+                        });
+                    })(seatNo);
                 } else if (slot.kind === 'companion') {
                     var ownerName = userDisplayName(slot.forUid);
                     slotEl.className = 'rt-slot companion';
@@ -1631,7 +1841,8 @@
                     rm.className = 'rt-remove';
                     rm.innerHTML = '&times;';
                     rm.title = _SA.removeFromTable;
-                    var uidGuest = slot.uid;
+                    // 必須用 let／IIFE，唔可用 var，否則 loop closure 會變成永遠刪最後／最大號
+                    let uidGuest = String(slot.uid);
                     rm.addEventListener('click', function(ev) {
                         ev.preventDefault();
                         ev.stopPropagation();
@@ -1837,15 +2048,12 @@
                 div.classList.remove('drag-over');
                 var uid = e.dataTransfer.getData('text/user-id');
                 if (!uid) return;
-                if ((t.userIds || []).indexOf(uid) >= 0) return;
-                var trial = { userIds: (t.userIds || []).concat([uid]), capacity: cap };
-                var newUsed = tableSeatsUsed({ userIds: trial.userIds });
-                if (newUsed > cap) {
+                // 掉落枱面：自動搵第一個連續空位（可填中間漏空，例如 1313）
+                if (!assignGuestToTable(t, uid, null)) {
                     showErr(_SA.tableFullError);
                     setTimeout(function() { showErr(''); }, 3500);
                     return;
                 }
-                t.userIds = trial.userIds;
                 showErr('');
                 renderGuestList();
                 renderTables();
@@ -2197,9 +2405,19 @@
                         x: t.x,
                         y: t.y,
                         capacity: shape === 'prop' ? 0 : (t.capacity || 10),
-                        userIds: shape === 'prop' ? [] : (t.userIds || [])
+                        userIds: shape === 'prop' ? [] : (t.userIds || []).map(String),
+                        seatStartByUserId: shape === 'prop' ? {} : (function(m) {
+                            var out = {};
+                            if (!m || typeof m !== 'object') return out;
+                            Object.keys(m).forEach(function(k) {
+                                var n = parseInt(m[k], 10);
+                                if (Number.isFinite(n) && n >= 1) out[String(k)] = n;
+                            });
+                            return out;
+                        })(t.seatStartByUserId)
                     };
                 });
+                state.tables.forEach(ensureSeatStartsForTable);
                 renderCategorySelect();
                 renderGuestList();
                 renderTables();
@@ -2210,10 +2428,11 @@
     renderCategorySelect();
     if (!state.tables || state.tables.length === 0) {
         state.tables = [
-            { id: 'tbl_default_1', name: defaultTableName(1), seatLabelPrefix: 'A', shape: 'round', scale: 1, length: 360, x: 80, y: 80, capacity: 10, userIds: [] },
-            { id: 'tbl_default_2', name: defaultTableName(2), seatLabelPrefix: 'B', shape: 'round', scale: 1, length: 360, x: 340, y: 120, capacity: 10, userIds: [] }
+            { id: 'tbl_default_1', name: defaultTableName(1), seatLabelPrefix: 'A', shape: 'round', scale: 1, length: 360, x: 80, y: 80, capacity: 10, userIds: [], seatStartByUserId: {} },
+            { id: 'tbl_default_2', name: defaultTableName(2), seatLabelPrefix: 'B', shape: 'round', scale: 1, length: 360, x: 340, y: 120, capacity: 10, userIds: [], seatStartByUserId: {} }
         ];
     }
+    state.tables.forEach(ensureSeatStartsForTable);
     renderGuestList();
     renderTables();
     applyInitialCanvasZoom();
