@@ -1230,11 +1230,35 @@ exports.publicCustomFormRegister = async (req, res) => {
     }
 };
 
+/** 報名已關閉時嘅標題／訊息（公開 register 同 application 共用） */
+function getRegisterClosedCopy(formConfig, event) {
+    const lang = (formConfig && formConfig.defaultLanguage) || 'zh';
+    const edn = (formConfig && formConfig.eventDisplayName) || {};
+    const displayName = (
+        (edn[lang] && String(edn[lang]).trim()) ||
+        (edn.zh && String(edn.zh).trim()) ||
+        (edn.en && String(edn.en).trim()) ||
+        (event && event.name) ||
+        'Event'
+    );
+    const closedTitleRaw = formConfig && formConfig.registerClosedTitle != null
+        ? String(formConfig.registerClosedTitle).trim()
+        : '';
+    const closedTitle = closedTitleRaw
+        || (formConfig && formConfig.registerClosedTitleAllowBlank
+            ? ''
+            : '報名已關閉 / Registration is closed');
+    const message = (formConfig && formConfig.registerClosedMessage
+        && String(formConfig.registerClosedMessage).trim())
+        || 'Registration is currently closed.';
+    return { displayName, closedTitle, message };
+}
+
 /**
  * 專屬 Application：已 import 用戶補填 FormConfig
  * GET  /web/:event_id/application/:userId?token=
  * POST /web/:event_id/application/:userId  body + token
- * 不影響公開 /web/:event_id/register
+ * registerPageEnabled=false 時同樣關閉（唔再俾填）
  */
 exports.renderApplicationForm = async (req, res) => {
     const { event_id, userId } = req.params;
@@ -1303,6 +1327,18 @@ exports.renderApplicationForm = async (req, res) => {
                 lang,
                 title: completedTitle,
                 message: completedMessage
+            });
+        }
+
+        // 公開報名已關閉 → application 連結亦唔俾再開表／再填
+        if (formConfig.registerPageEnabled === false) {
+            const closed = getRegisterClosedCopy(formConfig, event);
+            return res.status(403).render('exvent/register_closed', {
+                event_id,
+                event,
+                displayName: closed.displayName,
+                closedTitle: closed.closedTitle,
+                message: closed.message
             });
         }
 
@@ -1379,6 +1415,12 @@ exports.submitApplicationForm = async (req, res) => {
         const formConfigController = require('./formConfigController');
         let formConfig = await FormConfig.findOne({ eventId: event_id });
         if (formConfig) formConfig = formConfigController.getFormConfigForRender(formConfig);
+
+        // 關閉報名後唔接受 application 提交（防直接 POST 繞過）
+        if (formConfig && formConfig.registerPageEnabled === false) {
+            const closed = getRegisterClosedCopy(formConfig, event);
+            return res.status(403).json({ message: closed.message, code: 'REGISTRATION_CLOSED' });
+        }
 
         const allowedFieldNames = new Set();
         if (formConfig && formConfig.sections) {
