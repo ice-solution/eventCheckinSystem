@@ -1377,14 +1377,15 @@ exports.submitApplicationForm = async (req, res) => {
         Object.keys(body).forEach((key) => {
             if (excluded.has(key)) return;
             if (allowedFieldNames.size && !allowedFieldNames.has(key) &&
-                !isAgreementMetaKey(key) && key !== 'thankYouYesNo' && key !== 'lang') {
+                !isAgreementMetaKey(key) && key !== 'thankYouYesNo' &&
+                key !== 'termsAgreed' && key !== 'termsRecordedAt' && key !== 'lang') {
                 return;
             }
             // 已有資料的欄位：顯示不可改，伺服器亦拒絕覆寫
             if (isUserFieldFilled(userObj, key)) return;
 
             let val = body[key];
-            if (/^agreementAgreed(_\d+)?$/.test(key)) {
+            if (/^agreementAgreed(_\d+)?$/.test(key) || key === 'termsAgreed') {
                 val = normalizeAgreementAgreed(val);
             }
             user.set(key, val);
@@ -1486,7 +1487,7 @@ exports.addUserToEvent = async (req, res) => {
             }
             // 添加字段值（包括空字符串和 null，但不包括 undefined）
             else if (userData[key] !== undefined) {
-                if (key === 'agreementAgreed' || /^agreementAgreed(_\d+)?$/.test(key)) {
+                if (key === 'agreementAgreed' || /^agreementAgreed(_\d+)?$/.test(key) || key === 'termsAgreed') {
                     newUser[key] = normalizeAgreementAgreed(userData[key]);
                 } else {
                     newUser[key] = userData[key];
@@ -5683,7 +5684,7 @@ async function completeFreePaymentTicketRegistration(event, ticket, userFormData
     Object.keys(userFormData).forEach((key) => {
         if (excludedFields.includes(key)) return;
         const val = userFormData[key];
-        if (key === 'agreementAgreed' || /^agreementAgreed(_\d+)?$/.test(key)) {
+        if (key === 'agreementAgreed' || /^agreementAgreed(_\d+)?$/.test(key) || key === 'termsAgreed') {
             newUser[key] = normalizeAgreementAgreed(val);
             return;
         }
@@ -6044,7 +6045,7 @@ async function markTransactionPaidAndAddUser(transaction) {
         Object.keys(transaction.userFormData).forEach(key => {
             if (excludedFields.includes(key)) return;
             const val = transaction.userFormData[key];
-            if (key === 'agreementAgreed' || /^agreementAgreed(_\d+)?$/.test(key)) {
+            if (key === 'agreementAgreed' || /^agreementAgreed(_\d+)?$/.test(key) || key === 'termsAgreed') {
                 newUser[key] = normalizeAgreementAgreed(val);
                 return;
             }
@@ -6393,6 +6394,39 @@ function listEventReportColumns(formConfig) {
         });
     }
 
+    // Agreement（同意／記錄時間）
+    getEnabledAgreements(formConfig).forEach((agr) => {
+        const base = agr.columnLabel || 'Agreement';
+        columnDefs.push({
+            header: `${base} 同意`,
+            key: agr.agreedField,
+            width: Math.min(28, Math.max(12, String(base).length + 4)),
+        });
+        columnDefs.push({
+            header: `${base} 記錄時間`,
+            key: agr.recordedAtField,
+            width: 22,
+        });
+    });
+
+    // T&C / Terms（同意／記錄時間）
+    if (formConfig && formConfig.terms && formConfig.terms.enabled) {
+        const reportLang = formConfig.defaultLanguage || 'zh';
+        const termsTitle = (formConfig.terms.title
+            && (formConfig.terms.title[reportLang] || formConfig.terms.title.zh || formConfig.terms.title.en))
+            || 'T&C';
+        columnDefs.push({
+            header: `${termsTitle} 同意`,
+            key: 'termsAgreed',
+            width: Math.min(28, Math.max(12, String(termsTitle).length + 4)),
+        });
+        columnDefs.push({
+            header: `${termsTitle} 記錄時間`,
+            key: 'termsRecordedAt',
+            width: 22,
+        });
+    }
+
     [
         { header: 'Ticket Title (票券)', key: 'ticketTitle', width: 25 },
         { header: `Ticket Price ${getCurrencyUpper()} (票價)`, key: 'ticketPrice', width: 14 },
@@ -6485,6 +6519,10 @@ async function buildEventCheckInReportData(event, options = {}) {
                     row[key] = (ynq && ynq.noLabel && (ynq.noLabel[reportLang] || ynq.noLabel.zh || ynq.noLabel.en))
                         || (reportLang === 'en' ? 'No' : '否');
                 }
+            } else if (/^agreementAgreed(_\d+)?$/.test(key) || key === 'termsAgreed') {
+                row[key] = formatAgreementAgreedLabel(userObj[key]);
+            } else if (/^agreementRecordedAt(_\d+)?$/.test(key) || key === 'termsRecordedAt') {
+                row[key] = checkInAtFormat(userObj[key]);
             } else if (Object.prototype.hasOwnProperty.call(ticketInfo, key)) {
                 row[key] = ticketInfo[key] !== undefined && ticketInfo[key] !== null ? String(ticketInfo[key]) : '';
             } else {

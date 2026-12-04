@@ -55,6 +55,12 @@ const badgeConfigSchema = new mongoose.Schema({
     height: { type: Number, default: 62 }, // 高度（mm）
     // DPI 設置（用於計算像素）
     dpi: { type: Number, default: 300 }, // 默認 300 DPI
+    /**
+     * 列印校準偏移（mm）：只影響生成／列印圖片，唔改編輯器上嘅元素座標。
+     * 正 X = 向右；正 Y = 向下。用來對準預印紙／印機實際落墨位置。
+     */
+    printOffsetXMm: { type: Number, default: 0 },
+    printOffsetYMm: { type: Number, default: 0 },
     
     // 標籤元素
     elements: [badgeElementSchema],

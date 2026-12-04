@@ -188,14 +188,23 @@
                 <div class="canvas-container">
                     <div class="d-flex flex-wrap align-items-center justify-content-between mb-2" style="gap: 10px;">
                         <h4 id="canvasDimensionsTitle" class="mb-0"><%= t('badge_design.canvasDimensions') %> <span id="canvasSizeLabel" class="text-muted" style="font-weight:normal;font-size:0.9em;"></span></h4>
-                        <div class="d-flex align-items-center" style="gap: 8px;">
+                        <div class="d-flex flex-wrap align-items-center" style="gap: 8px;">
                             <label class="mb-0 font-weight-bold" for="badgeSizeSelect"><%= t('badge_design.badgeSizeLabel') %></label>
                             <select id="badgeSizeSelect" class="form-control badge-toolbar-select" style="width: auto; min-width: 220px;">
                                 <option value="100x62"><%= t('badge_design.badgeSize100x62') %></option>
                                 <option value="100x140"><%= t('badge_design.badgeSize100x140') %></option>
                             </select>
+                            <label class="mb-0 font-weight-bold ml-2" for="printOffsetXMm"><%= t('badge_design.printOffsetLabel') %></label>
+                            <span class="small text-muted">X</span>
+                            <input type="number" id="printOffsetXMm" class="form-control form-control-sm" style="width: 72px;"
+                                   step="0.5" min="-50" max="50" value="0" title="<%= t('badge_design.printOffsetXHint') %>">
+                            <span class="small text-muted">Y</span>
+                            <input type="number" id="printOffsetYMm" class="form-control form-control-sm" style="width: 72px;"
+                                   step="0.5" min="-50" max="50" value="0" title="<%= t('badge_design.printOffsetYHint') %>">
+                            <span class="small text-muted"><%= t('badge_design.printOffsetUnit') %></span>
                         </div>
                     </div>
+                    <p class="small text-muted mb-2"><%= t('badge_design.printOffsetHint') %></p>
                     <div class="text-center mb-3" style="overflow:auto;">
                         <canvas id="badgeCanvas"></canvas>
                     </div>
@@ -388,11 +397,17 @@
             return true;
         }
 
-        // 初始套用已存尺寸
+        // 初始套用已存尺寸／列印偏移
         canvas.width = CANVAS_WIDTH;
         canvas.height = CANVAS_HEIGHT;
         updateCanvasDisplaySize();
         updateCanvasSizeLabel();
+        (function initPrintOffsetInputs() {
+            const xEl = document.getElementById('printOffsetXMm');
+            const yEl = document.getElementById('printOffsetYMm');
+            if (xEl) xEl.value = Number(badgeConfig.printOffsetXMm) || 0;
+            if (yEl) yEl.value = Number(badgeConfig.printOffsetYMm) || 0;
+        })();
 
         // 將已存的 elements 做一次標準化：文字預設 textAlign 為 center
         let elements = (badgeConfig.elements || []).map(el => {
@@ -451,24 +466,67 @@
             updateElementList();
         }
 
-        // 文字換行函數
-        function wrapText(ctx, text, maxWidth) {
-            const words = text.split(' ');
-            const lines = [];
-            let currentLine = words[0] || '';
-
-            for (let i = 1; i < words.length; i++) {
-                const word = words[i];
-                const width = ctx.measureText(currentLine + ' ' + word).width;
-                if (width < maxWidth) {
-                    currentLine += ' ' + word;
+        /** 中日韓可逐字斷行；英文優先空格；單字過長先逐字切 */
+        function isCjkChar(ch) {
+            return /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/.test(ch);
+        }
+        function tokenizeForWrap(para) {
+            const tokens = [];
+            let latin = '';
+            for (const ch of String(para || '')) {
+                if (/\s/.test(ch)) {
+                    if (latin) { tokens.push(latin); latin = ''; }
+                    tokens.push(ch);
+                } else if (isCjkChar(ch)) {
+                    if (latin) { tokens.push(latin); latin = ''; }
+                    tokens.push(ch);
                 } else {
-                    lines.push(currentLine);
-                    currentLine = word;
+                    latin += ch;
                 }
             }
-            lines.push(currentLine);
-            return lines;
+            if (latin) tokens.push(latin);
+            return tokens;
+        }
+        function breakLongToken(ctx, token, maxWidth) {
+            const parts = [];
+            let chunk = '';
+            for (const ch of token) {
+                const test = chunk + ch;
+                if (chunk && ctx.measureText(test).width > maxWidth) {
+                    parts.push(chunk);
+                    chunk = ch;
+                } else {
+                    chunk = test;
+                }
+            }
+            if (chunk) parts.push(chunk);
+            return parts.length ? parts : [token];
+        }
+        function wrapText(ctx, text, maxWidth) {
+            const limit = Math.max(1, Number(maxWidth) || 1);
+            const out = [];
+            String(text == null ? '' : text).split(/\r?\n/).forEach(function (para) {
+                if (para === '') { out.push(''); return; }
+                const tokens = tokenizeForWrap(para);
+                let line = '';
+                tokens.forEach(function (tok) {
+                    const test = line + tok;
+                    if (!line || ctx.measureText(test).width <= limit) {
+                        line = test;
+                        return;
+                    }
+                    if (line.replace(/\s+$/, '') !== '') out.push(line.replace(/\s+$/, ''));
+                    let next = /^\s+$/.test(tok) ? '' : tok;
+                    if (next && ctx.measureText(next).width > limit) {
+                        const chunks = breakLongToken(ctx, next, limit);
+                        chunks.slice(0, -1).forEach(function (c) { out.push(c); });
+                        next = chunks[chunks.length - 1] || '';
+                    }
+                    line = next;
+                });
+                if (line !== '') out.push(line.replace(/\s+$/, ''));
+            });
+            return out.length ? out : [''];
         }
 
         // 繪製元素
@@ -510,9 +568,9 @@
                     x = elementX;
                 }
 
-                // 處理文字換行
+                // 跟元素寬度換行（中文逐字；用你拉嘅框闊）
                 const content = element.content || '';
-                const maxWidth = Math.max(1, elementWidth - (element.fullWidth ? 0 : 10));
+                const maxWidth = Math.max(1, elementWidth);
                 const lines = wrapText(ctx, content, maxWidth);
 
                 // 繪製多行文字
@@ -997,6 +1055,8 @@
                         width: badgeWidthMm,
                         height: badgeHeightMm,
                         dpi: BADGE_DPI,
+                        printOffsetXMm: Number(document.getElementById('printOffsetXMm').value) || 0,
+                        printOffsetYMm: Number(document.getElementById('printOffsetYMm').value) || 0,
                         elements: elements
                     })
                 });

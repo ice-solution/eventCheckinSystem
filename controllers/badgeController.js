@@ -105,7 +105,7 @@ function normalizeBadgeSizeMm(width, height) {
 // 保存 badge 配置
 exports.saveBadgeConfig = async (req, res) => {
     const { eventId } = req.params;
-    const { name, width, height, dpi, elements } = req.body;
+    const { name, width, height, dpi, printOffsetXMm, printOffsetYMm, elements } = req.body;
     
     try {
         let badgeConfig = await BadgeConfig.findOne({ eventId });
@@ -122,6 +122,12 @@ exports.saveBadgeConfig = async (req, res) => {
         badgeConfig.width = size.width;
         badgeConfig.height = size.height;
         if (dpi != null && Number(dpi) > 0) badgeConfig.dpi = Number(dpi);
+        if (printOffsetXMm != null && Number.isFinite(Number(printOffsetXMm))) {
+            badgeConfig.printOffsetXMm = Math.max(-50, Math.min(50, Number(printOffsetXMm)));
+        }
+        if (printOffsetYMm != null && Number.isFinite(Number(printOffsetYMm))) {
+            badgeConfig.printOffsetYMm = Math.max(-50, Math.min(50, Number(printOffsetYMm)));
+        }
         badgeConfig.elements = elements || [];
         
         await badgeConfig.save();
@@ -278,11 +284,23 @@ async function generateBadgeImage(badgeConfig, data, options = {}) {
     // 設置白色背景
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, dimensions.width, dimensions.height);
+
+    // 列印校準：整幅內容平移（mm → px），唔改 DB 入面嘅元素座標
+    const dpi = Number(badgeConfig.dpi) > 0 ? Number(badgeConfig.dpi) : 300;
+    const offsetXMm = Number(badgeConfig.printOffsetXMm) || 0;
+    const offsetYMm = Number(badgeConfig.printOffsetYMm) || 0;
+    const offsetXPx = Math.round(offsetXMm * dpi / 25.4);
+    const offsetYPx = Math.round(offsetYMm * dpi / 25.4);
     
+    ctx.save();
+    if (offsetXPx || offsetYPx) {
+        ctx.translate(offsetXPx, offsetYPx);
+    }
     // 繪製每個元素
     for (const element of badgeConfig.elements) {
         await drawElement(ctx, element, data, dimensions);
     }
+    ctx.restore();
     
     const hint = options.filenameHint ? `_${options.filenameHint}` : '';
     const filename = `badge_${badgeConfig.eventId}${hint}_${Date.now()}.png`;
@@ -317,24 +335,85 @@ async function drawElement(ctx, element, data, dimensions) {
     }
 }
 
-// 文字換行函數
-function wrapText(ctx, text, maxWidth) {
-    const words = text.split(' ');
-    const lines = [];
-    let currentLine = words[0] || '';
+/** 中日韓字元可逐字斷行；英文優先喺空格斷，單字過長先逐字切 */
+function isCjkChar(ch) {
+    return /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/.test(ch);
+}
 
-    for (let i = 1; i < words.length; i++) {
-        const word = words[i];
-        const width = ctx.measureText(currentLine + ' ' + word).width;
-        if (width < maxWidth) {
-            currentLine += ' ' + word;
+function tokenizeForWrap(para) {
+    const tokens = [];
+    let latin = '';
+    for (const ch of String(para || '')) {
+        if (/\s/.test(ch)) {
+            if (latin) {
+                tokens.push(latin);
+                latin = '';
+            }
+            tokens.push(ch);
+        } else if (isCjkChar(ch)) {
+            if (latin) {
+                tokens.push(latin);
+                latin = '';
+            }
+            tokens.push(ch);
         } else {
-            lines.push(currentLine);
-            currentLine = word;
+            latin += ch;
         }
     }
-    lines.push(currentLine);
-    return lines;
+    if (latin) tokens.push(latin);
+    return tokens;
+}
+
+function breakLongToken(ctx, token, maxWidth) {
+    const parts = [];
+    let chunk = '';
+    for (const ch of token) {
+        const test = chunk + ch;
+        if (chunk && ctx.measureText(test).width > maxWidth) {
+            parts.push(chunk);
+            chunk = ch;
+        } else {
+            chunk = test;
+        }
+    }
+    if (chunk) parts.push(chunk);
+    return parts.length ? parts : [token];
+}
+
+// 文字換行：跟 maxWidth；支援中文逐字、英文按詞、手動 \n
+function wrapText(ctx, text, maxWidth) {
+    const limit = Math.max(1, Number(maxWidth) || 1);
+    const out = [];
+    const paragraphs = String(text == null ? '' : text).split(/\r?\n/);
+
+    paragraphs.forEach((para) => {
+        if (para === '') {
+            out.push('');
+            return;
+        }
+        const tokens = tokenizeForWrap(para);
+        let line = '';
+        tokens.forEach((tok) => {
+            const test = line + tok;
+            if (!line || ctx.measureText(test).width <= limit) {
+                line = test;
+                return;
+            }
+            if (line.replace(/\s+$/, '') !== '') {
+                out.push(line.replace(/\s+$/, ''));
+            }
+            let next = /^\s+$/.test(tok) ? '' : tok;
+            if (next && ctx.measureText(next).width > limit) {
+                const chunks = breakLongToken(ctx, next, limit);
+                chunks.slice(0, -1).forEach((c) => out.push(c));
+                next = chunks[chunks.length - 1] || '';
+            }
+            line = next;
+        });
+        if (line !== '') out.push(line.replace(/\s+$/, ''));
+    });
+
+    return out.length ? out : [''];
 }
 
 // 繪製文本
@@ -384,8 +463,8 @@ async function drawText(ctx, element, data, dimensions) {
         x = elementX;
     }
     
-    // 處理文字換行（fullWidth 已有 5mm 邊，唔使再大幅縮）
-    const maxWidth = Math.max(1, elementWidth - (element.fullWidth ? 0 : 10));
+    // 跟元素寬度換行（中文逐字；唔開 fullWidth 時用你拉嘅框闊）
+    const maxWidth = Math.max(1, elementWidth);
     const lines = wrapText(ctx, content, maxWidth);
     
     // 繪製多行文字

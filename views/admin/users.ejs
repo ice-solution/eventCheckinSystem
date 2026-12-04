@@ -945,6 +945,33 @@
                                                         <%= _ynqLabel %> <small class="text-muted">(thankYouYesNo)</small>
                                                     </label>
                                                 <% } %>
+                                                <% if (typeof enabledAgreements !== 'undefined' && enabledAgreements && enabledAgreements.length) { %>
+                                                    <% enabledAgreements.forEach(function(agr) { %>
+                                                    <label class="d-block mb-1" style="cursor:pointer;">
+                                                        <input type="checkbox" class="report-field-cb" value="<%= agr.agreedField %>" checked>
+                                                        <%= agr.columnLabel %> 同意 <small class="text-muted">(<%= agr.agreedField %>)</small>
+                                                    </label>
+                                                    <label class="d-block mb-1" style="cursor:pointer;">
+                                                        <input type="checkbox" class="report-field-cb" value="<%= agr.recordedAtField %>" checked>
+                                                        <%= agr.columnLabel %> 記錄時間 <small class="text-muted">(<%= agr.recordedAtField %>)</small>
+                                                    </label>
+                                                    <% }); %>
+                                                <% } %>
+                                                <% if (formConfig && formConfig.terms && formConfig.terms.enabled) { %>
+                                                    <%
+                                                        const _termsTitle = (formConfig.terms.title
+                                                            && (formConfig.terms.title[_reportLang] || formConfig.terms.title.zh || formConfig.terms.title.en))
+                                                            || 'T&C';
+                                                    %>
+                                                    <label class="d-block mb-1" style="cursor:pointer;">
+                                                        <input type="checkbox" class="report-field-cb" value="termsAgreed" checked>
+                                                        <%= _termsTitle %> 同意 <small class="text-muted">(termsAgreed)</small>
+                                                    </label>
+                                                    <label class="d-block mb-1" style="cursor:pointer;">
+                                                        <input type="checkbox" class="report-field-cb" value="termsRecordedAt" checked>
+                                                        <%= _termsTitle %> 記錄時間 <small class="text-muted">(termsRecordedAt)</small>
+                                                    </label>
+                                                <% } %>
                                                 <hr class="my-2">
                                                 <label class="d-block mb-1" style="cursor:pointer;">
                                                     <input type="checkbox" class="report-field-cb" value="ticketTitle" checked>

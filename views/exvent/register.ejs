@@ -1049,7 +1049,9 @@ var registerPageTitleSuffix = isApplicationMode
                         <% } %>
                     </div>
                     <div class="form-check terms-agree-row">
-                        <input class="form-check-input" type="checkbox" id="termsAgree" required>
+                        <input class="form-check-input" type="checkbox" id="termsAgree"
+                               name="termsAgreed" data-recorded-at-name="termsRecordedAt"
+                               value="true" required>
                         <label class="form-check-label terms-checkbox-label"
                                for="termsAgree"
                                id="termsAgreeLabel"></label>
@@ -2243,7 +2245,9 @@ var registerPageTitleSuffix = isApplicationMode
             const newUser = {};
             $('#userForm').find('input, select, textarea').each(function() {
                 const fieldName = $(this).attr('name');
-                if (!fieldName || fieldName === 'ticketId' || /^(agreementAgreed|agreementRecordedAt)(_\d+)?$/.test(fieldName)) return;
+                if (!fieldName || fieldName === 'ticketId'
+                    || /^(agreementAgreed|agreementRecordedAt)(_\d+)?$/.test(fieldName)
+                    || fieldName === 'termsAgreed' || fieldName === 'termsRecordedAt') return;
                 if ($(this).prop('disabled')) return;
                 if ($(this).hasClass('js-email-confirm') || String(fieldName).endsWith('_confirm')) return;
                 const type = (this.type || '').toLowerCase();
@@ -2285,6 +2289,11 @@ var registerPageTitleSuffix = isApplicationMode
                 if (agreedName) newUser[agreedName] = agreementEl.checked;
                 if (recordedName) newUser[recordedName] = new Date().toISOString();
             });
+            const termsEl = document.getElementById('termsAgree');
+            if (termsEl) {
+                newUser.termsAgreed = !!termsEl.checked;
+                if (termsEl.checked) newUser.termsRecordedAt = new Date().toISOString();
+            }
             newUser.ticketId = ticketId;
             <% if (isApplicationMode) { %>
             if (!newUser.token) {
