@@ -150,6 +150,8 @@ const eventSchema = new mongoose.Schema({
     treasureHuntItems: [treasureHuntItemSchema], // Treasure Hunt 項目列表
     checkInStations: [checkInStationSchema], // 分站簽到站點
     stationCheckIns: [stationCheckInSchema], // 分站簽到記錄
+    /** 寄件人顯示名稱（收件匣 From 電郵地址前面那段）；空白則只用 SENDER_EMAIL */
+    emailSenderName: { type: String, default: '' },
     // 電郵發送設置
     emailSettings: {
         sendWelcomeEmail: { type: Boolean, default: false }, // 是否立即發送歡迎電郵
@@ -196,7 +198,12 @@ const eventSchema = new mongoose.Schema({
         size: { type: Number, required: true }, // 文件大小（字節）
         mimeType: { type: String, required: true }, // MIME 類型
         uploadedAt: { type: Date, default: Date.now } // 上傳時間
-    }]
+    }],
+    /**
+     * 跨 event check-in：掃本活動 QR／名單時，亦會喺呢啲 linked event 搵 user
+     * 並寫返其所屬 event 嘅 isCheckIn（例：主活動掛 V2，已發 V2 QR 唔使重發）。
+     */
+    linkedCheckInEventIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Event' }]
 });
 
 // 在保存之前更新 modified_at 字段

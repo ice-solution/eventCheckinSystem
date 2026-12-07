@@ -525,12 +525,14 @@ exports.sendEmailById = async (req, res) => {
       const body = template.content
       const eventIdForSend = paramEventId || (template.eventId ? String(template.eventId) : null)
       let mailOpts = { eventId: eventIdForSend }
+      let senderName = ''
       if (eventIdForSend) {
         try {
           const Event = require('../model/Event')
-          const ev = await Event.findById(eventIdForSend).select('emailSettings').lean()
+          const ev = await Event.findById(eventIdForSend).select('emailSettings emailSenderName').lean()
           mailOpts = ses.mailOptionsFromEvent(ev) || mailOpts
           if (!mailOpts.eventId) mailOpts.eventId = eventIdForSend
+          senderName = ev && ev.emailSenderName ? String(ev.emailSenderName).replace(/[\r\n"]/g, ' ').trim() : ''
         } catch (_) { /* keep eventId */ }
       }
 
@@ -557,8 +559,8 @@ exports.sendEmailById = async (req, res) => {
               trackedBody = emailTracking.addTrackingToEmail(trackedBody, trackingId);
             }
             
-            // 發送郵件（活動 emailSettings.useSmtp 時走 SMTP）
-            const result = await ses.sendEmail(email, subject, trackedBody, '', mailOpts);
+            // 發送郵件（活動 emailSettings.useSmtp 時走 SMTP；可用 emailSenderName）
+            const result = await ses.sendEmail(email, subject, trackedBody, senderName, mailOpts);
             
             // 更新郵件記錄狀態
             if (trackingId && result && result.MessageId) {

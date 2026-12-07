@@ -3343,8 +3343,10 @@ const _US = {
             this.setCustomValidity('');
         });
 
+        var isAddUserSubmitting = false;
         $('#newUserForm').on('submit', function(e) {
             e.preventDefault();
+            if (isAddUserSubmitting) return;
             // 後台 Add Guest：無視 FormConfig required，允許空白欄位
             $('#newUserForm .js-select-maybe-other').each(function() { syncSelectWithOtherAdmin(this); });
             $('#newUserForm .js-checkbox-other, #newUserForm .js-radio-other').each(function() { syncChoiceOtherInputAdmin(this); });
@@ -3409,12 +3411,18 @@ const _US = {
                 userData.name = userData.email || userData.company || _US.noNameProvided;
             }
 
+            isAddUserSubmitting = true;
+            var $addSubmitBtn = $('#newUserForm').find('button[type="submit"]');
+            $addSubmitBtn.prop('disabled', true);
+
             $.ajax({
                 url: `/events/<%= event._id %>/users`,
                 type: 'POST',
                 contentType: 'application/json',
                 data: JSON.stringify(userData),
                 success: function(response) {
+                    isAddUserSubmitting = false;
+                    $addSubmitBtn.prop('disabled', false);
                     // 用 <tr> 加入，保留 data-order（有 data-order 嘅欄 DataTables 當物件欄；純字串 row.add 會報 [object Object]）
                     const fieldNames = [];
                     const userNameForQR = userData.name || userData.email || 'user';
@@ -3503,6 +3511,8 @@ const _US = {
                     showAlert('success', _US.addUserSuccess);
                 },
                 error: function(xhr, status, error) {
+                    isAddUserSubmitting = false;
+                    $addSubmitBtn.prop('disabled', false);
                     showAlert('danger', _US.addUserFailed);
                 }
             });

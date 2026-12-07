@@ -2198,9 +2198,23 @@ var registerPageTitleSuffix = isApplicationMode
             });
         });
 
+        var isRegisterSubmitting = false;
+        function setRegisterSubmitting(on) {
+            isRegisterSubmitting = !!on;
+            var $btn = $('#registerNextBtn');
+            if (!$btn.length) return;
+            if (on) {
+                if (!$btn.data('orig-label')) $btn.data('orig-label', $btn.text());
+                $btn.prop('disabled', true).text(currentLanguage === 'zh' ? '提交中…' : 'Submitting…');
+            } else {
+                $btn.prop('disabled', false).text($btn.data('orig-label') || (currentLanguage === 'zh' ? '提交' : 'Submit'));
+            }
+        }
+
         $('#userForm').on('submit', function(e) {
             e.preventDefault(); // 防止表單默認提交
             e.stopPropagation();
+            if (isRegisterSubmitting) return;
             $('.js-select-maybe-other').each(function() { syncSelectWithOther(this); });
             $('.js-checkbox-other, .js-radio-other').each(function() { syncChoiceOtherInput(this); });
             var formEl = document.getElementById('userForm');
@@ -2295,6 +2309,7 @@ var registerPageTitleSuffix = isApplicationMode
                 if (termsEl.checked) newUser.termsRecordedAt = new Date().toISOString();
             }
             newUser.ticketId = ticketId;
+            setRegisterSubmitting(true);
             <% if (isApplicationMode) { %>
             if (!newUser.token) {
                 newUser.token = <%- JSON.stringify(applicationTokenVal) %>;
@@ -2317,6 +2332,7 @@ var registerPageTitleSuffix = isApplicationMode
                     window.location.href = `/web/<%= event_id %>/register/success${qs ? '?' + qs : ''}`;
                 },
                 error: function(error) {
+                    setRegisterSubmitting(false);
                     var errMsg = (error.responseJSON && error.responseJSON.message) ? error.responseJSON.message : '提交失敗';
                     $('#errorMessage').html('<div class="alert alert-danger">'+errMsg+'</div>');
                     $('#successMessage').html('');
@@ -2338,10 +2354,12 @@ var registerPageTitleSuffix = isApplicationMode
                         if (response.url) {
                             window.location.href = response.url;
                         } else {
+                            setRegisterSubmitting(false);
                             $('#errorMessage').html('<div class="alert alert-danger">無法跳轉到付款頁面</div>');
                         }
                     },
                     error: function(error) {
+                        setRegisterSubmitting(false);
                         var errMsg = error.responseJSON && error.responseJSON.message ? error.responseJSON.message : '付款失敗';
                         $('#errorMessage').html('<div class="alert alert-danger">'+errMsg+'</div>');
                     }
@@ -2360,7 +2378,8 @@ var registerPageTitleSuffix = isApplicationMode
                         window.location.href = `/web/<%= event_id %>/register/success${qs ? '?' + qs : ''}`;
                     },
                     error: function(error) {
-                        var errMsg = error.responseJSON.message;
+                        setRegisterSubmitting(false);
+                        var errMsg = (error.responseJSON && error.responseJSON.message) ? error.responseJSON.message : '未知錯誤';
                         $('#errorMessage').html('<div class="alert alert-danger">登記失敗！'+errMsg+'</div>');
                         $('#successMessage').html('');
                     }
