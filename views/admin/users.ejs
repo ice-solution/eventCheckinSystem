@@ -1576,6 +1576,8 @@
                                             %>
                                             <th data-field-name="thankYouYesNo"><%= ynqColLabel %></th>
                                         <% } %>
+                                        <th data-field-name="seating_table"><%= t('users.colTableNo') %></th>
+                                        <th data-field-name="seating_number"><%= t('users.colSeatsNo') %></th>
                                         <th><%= t('users.colCreatedAt') %></th>
                                         <th><%= t('users.colCheckedIn') %></th>
                                         <th></th>
@@ -1660,6 +1662,14 @@
                                             %>
                                             <td data-field-name="thankYouYesNo" data-order="<%= ynqOrder %>"><%= ynqDisplay %></td>
                                             <% } %>
+                                            <%
+                                                const _seatMap = (typeof seatingByUserId !== 'undefined' && seatingByUserId) ? seatingByUserId : {};
+                                                const _seat = _seatMap[String(userRow._id)] || {};
+                                                const _tableNo = _seat.tableNo || '';
+                                                const _seatsNo = _seat.seatsNo || '';
+                                            %>
+                                            <td data-field-name="seating_table"><%= _tableNo || '-' %></td>
+                                            <td data-field-name="seating_number"><%= _seatsNo || '-' %></td>
                                             <td data-order="<%= (user.create_at || user.created_at) ? new Date(user.create_at || user.created_at).getTime() : 0 %>">
                                                 <% 
                                                 const createdDate = user.create_at || user.created_at;
@@ -3439,6 +3449,8 @@ const _US = {
                         second: '2-digit',
                         hour12: false
                     });
+                    cells.push('<td data-field-name="seating_table">-</td>');
+                    cells.push('<td data-field-name="seating_number">-</td>');
                     cells.push('<td data-order="' + timestamp + '">' + escCell(formattedDate) + '</td>');
                     cells.push('<td data-order="0"><input type="checkbox" class="checkin-toggle" data-_id="' + response._id + '" /></td>');
                     cells.push('<td>' + actionsHtml + '</td>');

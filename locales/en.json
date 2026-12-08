@@ -623,6 +623,7 @@
     "batchSendEmailBtn": "Batch Send Email", "batchSendSmsBtn": "Batch Send SMS", "addUserBtn": "Add Guest",
     "emailSettingsBtn": "Auto Email Setting",
     "paymentEventLabel": "Payment Event", "paymentEventHint": "Enable paid event functionality",
+    "colTableNo": "Table No.", "colSeatsNo": "Seats No.",
     "colCreatedAt": "Created At", "colCheckedIn": "Checked In", "colActions": "Actions",
     "colThankYouYesNo": "Yes/No Answer",
     "addUserFormTitle": "Add New Guest",

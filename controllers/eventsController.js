@@ -1069,12 +1069,17 @@ exports.getEventUsersByEventID = async (req, res) => {
         if (eventForView.PaymentTickets && eventForView.PaymentTickets.length) {
             eventForView.PaymentTickets = normalizeTicketsForView(eventForView.PaymentTickets);
         }
+        const { buildSeatingLookup, seatingLookupToObject } = require('../utils/seatingLookup');
+        const seatingByUserId = seatingLookupToObject(
+            buildSeatingLookup(eventForView.seatingArrangement)
+        );
         res.render('admin/users', {
             event: eventForView,
             formConfig,
             formatAgreementAgreedLabel,
             agreementAgreedSortOrder,
             enabledAgreements: getEnabledAgreements(formConfig),
+            seatingByUserId,
         });
     } catch (error) {
         console.error('Error fetching event:', error);

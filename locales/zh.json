@@ -622,6 +622,7 @@
     "batchSendEmailBtn": "批量發送郵件", "batchSendSmsBtn": "批量發送 SMS", "addUserBtn": "新增賓客",
     "emailSettingsBtn": "自動電郵設定",
     "paymentEventLabel": "付費活動", "paymentEventHint": "開啟付費活動功能",
+    "colTableNo": "桌號", "colSeatsNo": "座位號",
     "colCreatedAt": "建立時間", "colCheckedIn": "已簽到", "colActions": "操作",
     "colThankYouYesNo": "Yes/No 問題",
     "addUserFormTitle": "新增賓客",
