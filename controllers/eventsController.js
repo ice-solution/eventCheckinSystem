@@ -28,6 +28,7 @@ const { isInvoiceEmailEnabled } = require('../utils/featureFlags');
 const { normalizeAgreementAgreed, formatAgreementAgreedLabel, agreementAgreedSortOrder, getEnabledAgreements, isAgreementMetaKey } = require('../utils/agreementFields');
 const { resolveUserDisplayName, ensureUserNameField } = require('../utils/userDisplayName');
 const { getCurrencyUpper, getCurrencyLower } = require('../utils/currency');
+const { buildSeatingLookup, seatingLookupToObject, getUserSeating } = require('../utils/seatingLookup');
 
 /** 取得對外 base URL（依 DOMAIN/domain，缺協議時自動補 https://） */
 function getPublicBaseUrl() {
@@ -6620,6 +6621,10 @@ function listEventReportColumns(formConfig) {
         });
     }
 
+    const reportLang = (formConfig && formConfig.defaultLanguage) || 'zh';
+    const tableNoHeader = reportLang === 'en' ? 'Table No.' : '桌號';
+    const seatsNoHeader = reportLang === 'en' ? 'Seats No.' : '座位號';
+
     [
         { header: 'Ticket Title (票券)', key: 'ticketTitle', width: 25 },
         { header: `Ticket Price ${getCurrencyUpper()} (票價)`, key: 'ticketPrice', width: 14 },
@@ -6629,6 +6634,8 @@ function listEventReportColumns(formConfig) {
         { header: 'Transaction Date (交易日期)', key: 'transactionDate', width: 22 },
         { header: 'CheckInAt', key: 'checkInAt', width: 15 },
         { header: '已簽到', key: 'isCheckIn', width: 10 },
+        { header: tableNoHeader, key: 'seating_table', width: 14 },
+        { header: seatsNoHeader, key: 'seating_number', width: 14 },
     ].forEach((col) => columnDefs.push(col));
 
     return columnDefs;
@@ -6656,6 +6663,8 @@ async function buildEventCheckInReportData(event, options = {}) {
 
     const FormConfig = require('../model/FormConfig');
     const formConfig = await FormConfig.findOne({ eventId });
+
+    const seatingByUserId = seatingLookupToObject(buildSeatingLookup(event.seatingArrangement));
 
     let columnDefs = listEventReportColumns(formConfig);
     const selectedKeys = options.selectedKeys;
@@ -6689,6 +6698,7 @@ async function buildEventCheckInReportData(event, options = {}) {
         const userObj = user.toObject ? user.toObject() : user;
         const transaction = pickTransactionForUser(userObj.email, transactionsByEmail);
         const ticketInfo = resolveUserTicketInfo(userObj, transaction);
+        const seating = getUserSeating(seatingByUserId, userObj._id);
         const row = {};
         fieldKeys.forEach((key) => {
             if (key === '_id') {
@@ -6697,6 +6707,10 @@ async function buildEventCheckInReportData(event, options = {}) {
                 row[key] = checkInAtFormat(userObj.checkInAt);
             } else if (key === 'isCheckIn') {
                 row[key] = userObj.isCheckIn ? '✓' : '';
+            } else if (key === 'seating_table') {
+                row[key] = seating.tableNo || '';
+            } else if (key === 'seating_number') {
+                row[key] = seating.seatsNo || '';
             } else if (key === 'thankYouYesNo') {
                 const ynq = formConfig && formConfig.thankYou && formConfig.thankYou.yesNoQuestion;
                 const reportLang = (formConfig && formConfig.defaultLanguage) || 'zh';
