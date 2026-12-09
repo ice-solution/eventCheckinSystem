@@ -46,8 +46,13 @@ exports.renderBadgeDesignPage = async (req, res) => {
             const obj = u.toObject ? u.toObject({ minimize: false }) : u;
             const name = resolveUserDisplayName(obj) || '';
             const email = (obj.email && String(obj.email).trim()) || '';
-            const label = [name, email].filter(Boolean).join(' · ') || String(obj._id);
-            return { id: String(obj._id), label };
+            const company = (obj.company && String(obj.company).trim()) || '';
+            const label = [name, email, company].filter(Boolean).join(' · ') || String(obj._id);
+            return {
+                id: String(obj._id),
+                label,
+                badgeConfigId: obj.badgeConfigId ? String(obj.badgeConfigId) : '',
+            };
         });
 
         res.render('admin/badge_design', {

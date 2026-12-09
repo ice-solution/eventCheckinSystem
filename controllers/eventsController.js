@@ -1053,13 +1053,6 @@ exports.getEventUsersByEventID = async (req, res) => {
         if (eventForView.PaymentTickets && eventForView.PaymentTickets.length) {
             eventForView.PaymentTickets = normalizeTicketsForView(eventForView.PaymentTickets);
         }
-        const { ensureEventBadgeConfigs } = require('../utils/badgeResolve');
-        const badgeConfigDocs = await ensureEventBadgeConfigs(eventId);
-        const badgeConfigs = badgeConfigDocs.map((b) => ({
-            _id: String(b._id),
-            name: b.name || 'Badge',
-            isDefault: !!b.isDefault,
-        }));
         res.render('admin/users', {
             event: eventForView,
             formConfig,
@@ -1069,7 +1062,6 @@ exports.getEventUsersByEventID = async (req, res) => {
             // 跟後台頁面 CN/EN（res.locals.lang），唔係只跟 formConfig.defaultLanguage
             fieldOptionIndex: buildFieldOptionIndex(formConfig, res.locals.lang || formConfig.defaultLanguage || 'zh'),
             resolveFieldDisplayValue,
-            badgeConfigs,
         });
     } catch (error) {
         console.error('Error fetching event:', error);

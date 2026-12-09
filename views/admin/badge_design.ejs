@@ -118,21 +118,37 @@
                 </div>
                 <div class="d-flex flex-wrap align-items-center" style="gap: 8px; margin-top: 8px;">
                     <button class="btn btn-primary" onclick="saveConfig()"><i class="fa fa-save mr-1"></i><%= t('badge_design.saveConfig') %></button>
-                    <label class="mb-0 small text-muted" for="testUserSelect"><%= t('badge_design.testUser') %></label>
-                    <select id="testUserSelect" class="form-control badge-toolbar-select" style="min-width: 320px; max-width: 480px; width: auto;">
+                    <label class="mb-0 small text-muted" for="testUserFilter"><%= t('badge_design.testUser') %></label>
+                    <input type="search" id="testUserFilter" class="form-control form-control-sm" style="width: 160px;"
+                           placeholder="<%= t('badge_design.testUserFilterPlaceholder') %>" autocomplete="off">
+                    <select id="testUserSelect" class="form-control badge-toolbar-select" style="min-width: 320px; max-width: 520px; width: auto;">
                         <% if (!testUsers || testUsers.length === 0) { %>
                             <option value=""><%= t('badge_design.testUserSample') %></option>
                         <% } else { %>
                             <% testUsers.forEach(function(u, idx) { %>
-                                <option value="<%= u.id %>" <%= idx === 0 ? 'selected' : '' %>><%= u.label %></option>
+                                <option value="<%= u.id %>"
+                                        data-badge-config-id="<%= u.badgeConfigId || '' %>"
+                                        data-label="<%= (u.label || '').replace(/"/g, '&quot;') %>"
+                                        <%= idx === 0 ? 'selected' : '' %>><%= u.label %></option>
                             <% }) %>
                         <% } %>
                     </select>
+                    <label class="mb-0 small text-muted" for="userBadgeTemplateSelect"><%= t('badge_design.userTemplateLabel') %></label>
+                    <select id="userBadgeTemplateSelect" class="form-control badge-toolbar-select" style="min-width: 200px; width: auto;" disabled>
+                        <option value=""><%= t('badge_design.templateDefault') %></option>
+                        <% (typeof badgeConfigs !== 'undefined' && badgeConfigs ? badgeConfigs : []).forEach(function(bc) { %>
+                            <option value="<%= bc._id %>"><%= bc.name %><%= bc.isDefault ? ' (' + t('badge_design.templateDefault') + ')' : '' %></option>
+                        <% }) %>
+                    </select>
+                    <button type="button" class="btn btn-outline-info btn-sm" id="openUserTemplateBtn" disabled title="<%= t('badge_design.openUserTemplateHint') %>">
+                        <%= t('badge_design.openUserTemplate') %>
+                    </button>
                     <button class="btn btn-success" onclick="generateTestImage()"><i class="fa fa-image mr-1"></i><%= t('badge_design.generateTestImage') %></button>
                     <button class="btn btn-danger" onclick="deleteSelectedElement()" id="deleteElementBtn" disabled><i class="fa fa-trash mr-1"></i><%= t('badge_design.deleteSelectedElement') %></button>
                     <button class="btn btn-secondary" onclick="clearCanvas()"><i class="fa fa-times mr-1"></i><%= t('badge_design.clear') %></button>
                     <button class="btn btn-outline-secondary" id="toggleGuidesBtn" onclick="toggleCenterGuides()"><i class="fa fa-eye-slash mr-1"></i><%= t('badge_design.hideCenterLines') %></button>
                 </div>
+                <p class="small text-muted mb-0 mt-1"><%= t('badge_design.userTemplateHint') %></p>
             </div>
         </div>
 
@@ -286,6 +302,10 @@
             templateDefaultFailed: '<%= t("badge_design.templateDefaultFailed") %>',
             templateDeleteFailed: '<%= t("badge_design.templateDeleteFailed") %>',
             templateDefaultLabel: '<%= t("badge_design.templateDefault") %>',
+            userTemplateSaved: '<%= t("badge_design.userTemplateSaved") %>',
+            userTemplateSaveFailed: '<%= t("badge_design.userTemplateSaveFailed") %>',
+            userTemplateNeedUser: '<%= t("badge_design.userTemplateNeedUser") %>',
+            testUserFilterPlaceholder: '<%= t("badge_design.testUserFilterPlaceholder") %>',
             clearConfirm: '<%= t("badge_design.clearConfirm") %>',
             deleteElementConfirm: '<%= t("badge_design.deleteElementConfirm") %>',
             deleteSelectedConfirm: '<%= t("badge_design.deleteSelectedConfirm") %>',
@@ -1287,6 +1307,123 @@
             const q = id ? ('?badgeConfigId=' + encodeURIComponent(id)) : '';
             window.location.href = '/events/' + eventId + '/badges' + q;
         }
+
+        const testUsersData = <%- JSON.stringify(typeof testUsers !== 'undefined' && testUsers ? testUsers : []) %>;
+        let suppressUserTemplateChange = false;
+
+        function getSelectedTestUserId() {
+            return ($('#testUserSelect').val() || '').trim();
+        }
+
+        function syncUserTemplateSelectFromTestUser() {
+            const $opt = $('#testUserSelect option:selected');
+            const userId = getSelectedTestUserId();
+            const assigned = ($opt.data('badge-config-id') != null ? String($opt.data('badge-config-id')) : '') || '';
+            suppressUserTemplateChange = true;
+            if (!userId) {
+                $('#userBadgeTemplateSelect').prop('disabled', true).val('');
+                $('#openUserTemplateBtn').prop('disabled', true);
+            } else {
+                $('#userBadgeTemplateSelect').prop('disabled', false).val(assigned);
+                $('#openUserTemplateBtn').prop('disabled', false);
+            }
+            suppressUserTemplateChange = false;
+        }
+
+        function filterTestUserOptions(q) {
+            const query = String(q || '').trim().toLowerCase();
+            const $sel = $('#testUserSelect');
+            const selected = $sel.val();
+            $sel.empty();
+            if (!testUsersData.length) {
+                $sel.append($('<option></option>').val('').text('<%= t("badge_design.testUserSample") %>'));
+                syncUserTemplateSelectFromTestUser();
+                return;
+            }
+            const matched = !query
+                ? testUsersData.slice()
+                : testUsersData.filter(function (u) {
+                    return String(u.label || '').toLowerCase().indexOf(query) !== -1;
+                });
+            if (!matched.length) {
+                $sel.append($('<option></option>').val('').text('—'));
+            } else {
+                matched.forEach(function (u) {
+                    $sel.append(
+                        $('<option></option>')
+                            .val(u.id)
+                            .attr('data-badge-config-id', u.badgeConfigId || '')
+                            .attr('data-label', u.label || '')
+                            .text(u.label || u.id)
+                    );
+                });
+                if (matched.some(function (u) { return String(u.id) === String(selected); })) {
+                    $sel.val(selected);
+                }
+            }
+            syncUserTemplateSelectFromTestUser();
+        }
+
+        $('#testUserFilter').on('input', function () {
+            filterTestUserOptions($(this).val());
+        });
+
+        $('#testUserSelect').on('change', function () {
+            syncUserTemplateSelectFromTestUser();
+        });
+
+        $('#userBadgeTemplateSelect').on('change', async function () {
+            if (suppressUserTemplateChange) return;
+            const userId = getSelectedTestUserId();
+            if (!userId) {
+                alert(_BD.userTemplateNeedUser);
+                return;
+            }
+            const badgeConfigId = ($(this).val() || '').trim();
+            try {
+                const res = await fetch('/events/' + eventId + '/users/' + encodeURIComponent(userId), {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ badgeConfigId: badgeConfigId || null })
+                });
+                if (!res.ok) {
+                    const data = await res.json().catch(function () { return {}; });
+                    alert(_BD.userTemplateSaveFailed + ': ' + (data.message || res.status));
+                    syncUserTemplateSelectFromTestUser();
+                    return;
+                }
+                // 更新本頁記憶／option data
+                const u = testUsersData.find(function (x) { return String(x.id) === String(userId); });
+                if (u) u.badgeConfigId = badgeConfigId;
+                $('#testUserSelect option:selected').attr('data-badge-config-id', badgeConfigId);
+                alert(_BD.userTemplateSaved);
+            } catch (e) {
+                alert(_BD.userTemplateSaveFailed);
+                syncUserTemplateSelectFromTestUser();
+            }
+        });
+
+        $('#openUserTemplateBtn').on('click', function () {
+            const userId = getSelectedTestUserId();
+            if (!userId) {
+                alert(_BD.userTemplateNeedUser);
+                return;
+            }
+            let tid = ($('#userBadgeTemplateSelect').val() || '').trim();
+            if (!tid) {
+                // 預設模板：搵 isDefault 嗰個
+                const $def = $('#badgeTemplateSelect option').filter(function () {
+                    return String($(this).text()).indexOf('(' + _BD.templateDefaultLabel + ')') !== -1;
+                }).first();
+                tid = $def.length ? String($def.val()) : String($('#badgeTemplateSelect option:first').val() || '');
+            }
+            if (!tid || tid === currentBadgeConfigId) return;
+            if (!confirm(_BD.templateSwitchConfirm)) return;
+            goBadgeTemplate(tid);
+        });
+
+        // 初始同步「此用戶模板」
+        syncUserTemplateSelectFromTestUser();
 
         $('#badgeTemplateSelect').on('change', function () {
             const nextId = ($(this).val() || '').trim();

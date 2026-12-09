@@ -1621,7 +1621,6 @@
                                             %>
                                             <th data-field-name="thankYouYesNo"><%= ynqColLabel %></th>
                                         <% } %>
-                                        <th data-field-name="badgeConfigId"><%= t('users.colBadgeTemplate') %></th>
                                         <th><%= t('users.colCreatedAt') %></th>
                                         <th><%= t('users.colCheckedIn') %></th>
                                     </tr>
@@ -1727,20 +1726,6 @@
                                             %>
                                             <td data-field-name="thankYouYesNo" data-order="<%= ynqOrder %>"><%= ynqDisplay %></td>
                                             <% } %>
-                                            <td class="badge-template-cell agreement-meta-cell" data-field-name="badgeConfigId">
-                                                <%
-                                                    const _badgeConfigs = (typeof badgeConfigs !== 'undefined' && badgeConfigs) ? badgeConfigs : [];
-                                                    const _userBadgeId = userRow.badgeConfigId ? String(userRow.badgeConfigId) : '';
-                                                %>
-                                                <select class="form-control form-control-sm badge-template-select" data-user-id="<%= userRow._id %>" style="min-width: 140px;">
-                                                    <option value="" <%= !_userBadgeId ? 'selected' : '' %>><%= t('users.badgeTemplateDefault') %></option>
-                                                    <% _badgeConfigs.forEach(function(bc) { %>
-                                                        <option value="<%= bc._id %>" <%= _userBadgeId === String(bc._id) ? 'selected' : '' %>>
-                                                            <%= bc.name %><%= bc.isDefault ? ' ★' : '' %>
-                                                        </option>
-                                                    <% }) %>
-                                                </select>
-                                            </td>
                                             <td data-order="<%= (user.create_at || user.created_at) ? new Date(user.create_at || user.created_at).getTime() : 0 %>">
                                                 <%
                                                 const createdDate = user.create_at || user.created_at;
@@ -3121,13 +3106,6 @@ const _US = {
             });
         });
         
-        // Badge 模板選擇（user.badgeConfigId；空 = 用 default）
-        $('#usersTable tbody').on('change', '.badge-template-select', function() {
-            const userId = $(this).data('user-id') || $(this).closest('tr').data('id');
-            const val = ($(this).val() || '').trim();
-            updateUserField(userId, 'badgeConfigId', val === '' ? null : val);
-        });
-
         // Function to update user field
         function updateUserField(userId, fieldName, newValue) {
             if (!fieldName) {
@@ -3516,13 +3494,6 @@ const _US = {
                         second: '2-digit',
                         hour12: false
                     });
-                    (function() {
-                        var badgeOpts = '<option value=""><%= t("users.badgeTemplateDefault") %></option>';
-                        <% (typeof badgeConfigs !== 'undefined' && badgeConfigs ? badgeConfigs : []).forEach(function(bc) { %>
-                        badgeOpts += '<option value="<%= bc._id %>"><%= (bc.name || "").replace(/'/g, "\\'") %><%= bc.isDefault ? " ★" : "" %></option>';
-                        <% }) %>
-                        cells.push('<td class="badge-template-cell agreement-meta-cell" data-field-name="badgeConfigId"><select class="form-control form-control-sm badge-template-select" data-user-id="' + response._id + '" style="min-width:140px;">' + badgeOpts + '</select></td>');
-                    })();
                     cells.push('<td data-order="' + timestamp + '">' + escCell(formattedDate) + '</td>');
                     cells.push('<td data-order="0"><input type="checkbox" class="checkin-toggle" data-_id="' + response._id + '" /></td>');
 
