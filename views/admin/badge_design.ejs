@@ -128,8 +128,10 @@
                             <% testUsers.forEach(function(u, idx) { %>
                                 <option value="<%= u.id %>"
                                         data-badge-config-id="<%= u.badgeConfigId || '' %>"
+                                        data-effective-badge-config-id="<%= u.effectiveBadgeConfigId || '' %>"
+                                        data-template-name="<%= (u.templateName || '').replace(/"/g, '&quot;') %>"
                                         data-label="<%= (u.label || '').replace(/"/g, '&quot;') %>"
-                                        <%= idx === 0 ? 'selected' : '' %>><%= u.label %></option>
+                                        <%= idx === 0 ? 'selected' : '' %>><%= u.label %> · [<%= u.templateName %><%= u.isCustom ? '' : ' · ' + t('badge_design.templateDefault') %>]</option>
                             <% }) %>
                         <% } %>
                     </select>
@@ -140,15 +142,24 @@
                             <option value="<%= bc._id %>"><%= bc.name %><%= bc.isDefault ? ' (' + t('badge_design.templateDefault') + ')' : '' %></option>
                         <% }) %>
                     </select>
+                    <span id="selectedUserTemplateBadge" class="badge badge-secondary" style="font-size: 0.85rem;"></span>
                     <button type="button" class="btn btn-outline-info btn-sm" id="openUserTemplateBtn" disabled title="<%= t('badge_design.openUserTemplateHint') %>">
                         <%= t('badge_design.openUserTemplate') %>
                     </button>
+                    <label class="mb-0 small text-muted ml-1" style="cursor:pointer;">
+                        <input type="checkbox" id="filterUsersOnCurrentTemplate" class="mr-1">
+                        <%= t('badge_design.filterUsersOnCurrentTemplate') %>
+                    </label>
                     <button class="btn btn-success" onclick="generateTestImage()"><i class="fa fa-image mr-1"></i><%= t('badge_design.generateTestImage') %></button>
                     <button class="btn btn-danger" onclick="deleteSelectedElement()" id="deleteElementBtn" disabled><i class="fa fa-trash mr-1"></i><%= t('badge_design.deleteSelectedElement') %></button>
                     <button class="btn btn-secondary" onclick="clearCanvas()"><i class="fa fa-times mr-1"></i><%= t('badge_design.clear') %></button>
                     <button class="btn btn-outline-secondary" id="toggleGuidesBtn" onclick="toggleCenterGuides()"><i class="fa fa-eye-slash mr-1"></i><%= t('badge_design.hideCenterLines') %></button>
                 </div>
-                <p class="small text-muted mb-0 mt-1"><%= t('badge_design.userTemplateHint') %></p>
+                <p class="small text-muted mb-1 mt-1"><%= t('badge_design.userTemplateHint') %></p>
+                <div id="currentTemplateUsersBox" class="small border rounded px-2 py-1 mb-2" style="background:#f8f9fa; max-height: 88px; overflow:auto;">
+                    <strong id="currentTemplateUsersTitle"></strong>
+                    <span id="currentTemplateUsersList" class="text-muted"></span>
+                </div>
             </div>
         </div>
 
@@ -305,6 +316,9 @@
             userTemplateSaved: '<%= t("badge_design.userTemplateSaved") %>',
             userTemplateSaveFailed: '<%= t("badge_design.userTemplateSaveFailed") %>',
             userTemplateNeedUser: '<%= t("badge_design.userTemplateNeedUser") %>',
+            userTemplateNow: '<%= t("badge_design.userTemplateNow") %>',
+            currentTemplateUsersTitle: '<%= t("badge_design.currentTemplateUsersTitle") %>',
+            currentTemplateUsersEmpty: '<%= t("badge_design.currentTemplateUsersEmpty") %>',
             testUserFilterPlaceholder: '<%= t("badge_design.testUserFilterPlaceholder") %>',
             clearConfirm: '<%= t("badge_design.clearConfirm") %>',
             deleteElementConfirm: '<%= t("badge_design.deleteElementConfirm") %>',
@@ -1309,7 +1323,39 @@
         }
 
         const testUsersData = <%- JSON.stringify(typeof testUsers !== 'undefined' && testUsers ? testUsers : []) %>;
+        const badgeConfigsData = <%- JSON.stringify(typeof badgeConfigs !== 'undefined' && badgeConfigs ? badgeConfigs : []) %>;
         let suppressUserTemplateChange = false;
+
+        function getDefaultBadgeId() {
+            const d = badgeConfigsData.find(function (b) { return b.isDefault; });
+            return d ? String(d._id) : (badgeConfigsData[0] ? String(badgeConfigsData[0]._id) : '');
+        }
+
+        function templateNameById(id) {
+            if (!id) {
+                const d = badgeConfigsData.find(function (b) { return b.isDefault; });
+                return d ? d.name : _BD.templateDefaultLabel;
+            }
+            const hit = badgeConfigsData.find(function (b) { return String(b._id) === String(id); });
+            return hit ? hit.name : _BD.templateDefaultLabel;
+        }
+
+        function formatTestUserOptionLabel(u) {
+            const name = templateNameById(u.badgeConfigId || u.effectiveBadgeConfigId || '');
+            const custom = !!(u.badgeConfigId);
+            const tag = custom ? name : (name + ' · ' + _BD.templateDefaultLabel);
+            return (u.label || u.id) + ' · [' + tag + ']';
+        }
+
+        function refreshUserEffectiveMeta(u) {
+            if (!u) return;
+            const defId = getDefaultBadgeId();
+            const assigned = u.badgeConfigId || '';
+            const effective = assigned || defId;
+            u.effectiveBadgeConfigId = effective;
+            u.templateName = templateNameById(assigned || effective);
+            u.isCustom = !!assigned;
+        }
 
         function getSelectedTestUserId() {
             return ($('#testUserSelect').val() || '').trim();
@@ -1323,15 +1369,54 @@
             if (!userId) {
                 $('#userBadgeTemplateSelect').prop('disabled', true).val('');
                 $('#openUserTemplateBtn').prop('disabled', true);
+                $('#selectedUserTemplateBadge').text('').hide();
             } else {
                 $('#userBadgeTemplateSelect').prop('disabled', false).val(assigned);
                 $('#openUserTemplateBtn').prop('disabled', false);
+                const tName = templateNameById(assigned || getDefaultBadgeId());
+                $('#selectedUserTemplateBadge')
+                    .show()
+                    .text(String(_BD.userTemplateNow || 'Using: {name}').replace('{name}', tName));
             }
             suppressUserTemplateChange = false;
+            refreshCurrentTemplateUsersBox();
+        }
+
+        function refreshCurrentTemplateUsersBox() {
+            const tid = String(currentBadgeConfigId || '');
+            const tName = templateNameById(tid);
+            const onThis = testUsersData.filter(function (u) {
+                const effective = u.effectiveBadgeConfigId || u.badgeConfigId || getDefaultBadgeId();
+                // 指定用呢套，或者（呢套係 default 且 user 冇指定）
+                if (u.badgeConfigId) return String(u.badgeConfigId) === tid;
+                return String(getDefaultBadgeId()) === tid;
+            });
+            const explicit = testUsersData.filter(function (u) {
+                return u.badgeConfigId && String(u.badgeConfigId) === tid;
+            });
+            const title = String(_BD.currentTemplateUsersTitle || '')
+                .replace('{name}', tName)
+                .replace('{count}', String(onThis.length));
+            $('#currentTemplateUsersTitle').text(title + ' ');
+            if (!explicit.length && String(getDefaultBadgeId()) === tid) {
+                $('#currentTemplateUsersList').text(
+                    onThis.slice(0, 12).map(function (u) { return u.label; }).join('；')
+                    + (onThis.length > 12 ? '…' : '')
+                );
+            } else if (!explicit.length) {
+                $('#currentTemplateUsersList').text(_BD.currentTemplateUsersEmpty || '');
+            } else {
+                $('#currentTemplateUsersList').text(
+                    explicit.map(function (u) { return u.label; }).join('；')
+                    + (explicit.length !== onThis.length ? ' (+' + (onThis.length - explicit.length) + ' default)' : '')
+                );
+            }
         }
 
         function filterTestUserOptions(q) {
             const query = String(q || '').trim().toLowerCase();
+            const onlyCurrent = $('#filterUsersOnCurrentTemplate').is(':checked');
+            const tid = String(currentBadgeConfigId || '');
             const $sel = $('#testUserSelect');
             const selected = $sel.val();
             $sel.empty();
@@ -1340,11 +1425,19 @@
                 syncUserTemplateSelectFromTestUser();
                 return;
             }
-            const matched = !query
-                ? testUsersData.slice()
-                : testUsersData.filter(function (u) {
-                    return String(u.label || '').toLowerCase().indexOf(query) !== -1;
+            let matched = testUsersData.slice();
+            if (onlyCurrent) {
+                matched = matched.filter(function (u) {
+                    if (u.badgeConfigId) return String(u.badgeConfigId) === tid;
+                    return String(getDefaultBadgeId()) === tid;
                 });
+            }
+            if (query) {
+                matched = matched.filter(function (u) {
+                    const hay = (u.label || '') + ' ' + (u.templateName || '');
+                    return hay.toLowerCase().indexOf(query) !== -1;
+                });
+            }
             if (!matched.length) {
                 $sel.append($('<option></option>').val('').text('—'));
             } else {
@@ -1353,8 +1446,10 @@
                         $('<option></option>')
                             .val(u.id)
                             .attr('data-badge-config-id', u.badgeConfigId || '')
+                            .attr('data-effective-badge-config-id', u.effectiveBadgeConfigId || '')
+                            .attr('data-template-name', u.templateName || '')
                             .attr('data-label', u.label || '')
-                            .text(u.label || u.id)
+                            .text(formatTestUserOptionLabel(u))
                     );
                 });
                 if (matched.some(function (u) { return String(u.id) === String(selected); })) {
@@ -1366,6 +1461,9 @@
 
         $('#testUserFilter').on('input', function () {
             filterTestUserOptions($(this).val());
+        });
+        $('#filterUsersOnCurrentTemplate').on('change', function () {
+            filterTestUserOptions($('#testUserFilter').val());
         });
 
         $('#testUserSelect').on('change', function () {
@@ -1392,10 +1490,18 @@
                     syncUserTemplateSelectFromTestUser();
                     return;
                 }
-                // 更新本頁記憶／option data
                 const u = testUsersData.find(function (x) { return String(x.id) === String(userId); });
-                if (u) u.badgeConfigId = badgeConfigId;
-                $('#testUserSelect option:selected').attr('data-badge-config-id', badgeConfigId);
+                if (u) {
+                    u.badgeConfigId = badgeConfigId;
+                    refreshUserEffectiveMeta(u);
+                }
+                $('#testUserSelect option:selected')
+                    .attr('data-badge-config-id', badgeConfigId)
+                    .attr('data-effective-badge-config-id', (u && u.effectiveBadgeConfigId) || '')
+                    .attr('data-template-name', (u && u.templateName) || '')
+                    .text(u ? formatTestUserOptionLabel(u) : $('#testUserSelect option:selected').text());
+                refreshCurrentTemplateUsersBox();
+                syncUserTemplateSelectFromTestUser();
                 alert(_BD.userTemplateSaved);
             } catch (e) {
                 alert(_BD.userTemplateSaveFailed);
@@ -1410,20 +1516,16 @@
                 return;
             }
             let tid = ($('#userBadgeTemplateSelect').val() || '').trim();
-            if (!tid) {
-                // 預設模板：搵 isDefault 嗰個
-                const $def = $('#badgeTemplateSelect option').filter(function () {
-                    return String($(this).text()).indexOf('(' + _BD.templateDefaultLabel + ')') !== -1;
-                }).first();
-                tid = $def.length ? String($def.val()) : String($('#badgeTemplateSelect option:first').val() || '');
-            }
+            if (!tid) tid = getDefaultBadgeId();
             if (!tid || tid === currentBadgeConfigId) return;
             if (!confirm(_BD.templateSwitchConfirm)) return;
             goBadgeTemplate(tid);
         });
 
-        // 初始同步「此用戶模板」
+        // 初始同步「此用戶模板」＋名單
+        testUsersData.forEach(refreshUserEffectiveMeta);
         syncUserTemplateSelectFromTestUser();
+        refreshCurrentTemplateUsersBox();
 
         $('#badgeTemplateSelect').on('change', function () {
             const nextId = ($(this).val() || '').trim();

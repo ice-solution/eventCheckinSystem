@@ -42,16 +42,38 @@ exports.renderBadgeDesignPage = async (req, res) => {
         const requestedId = (req.query && req.query.badgeConfigId) || '';
         const badgeConfig = await resolveBadgeConfig(eventId, requestedId);
         
+        const badgeConfigSummaries = badgeConfigs.map((b) => ({
+            _id: String(b._id),
+            name: b.name || 'Badge',
+            isDefault: !!b.isDefault,
+        }));
+        const badgeNameById = {};
+        let defaultBadgeId = '';
+        badgeConfigSummaries.forEach((b) => {
+            badgeNameById[b._id] = b.name;
+            if (b.isDefault) defaultBadgeId = b._id;
+        });
+        if (!defaultBadgeId && badgeConfigSummaries[0]) {
+            defaultBadgeId = badgeConfigSummaries[0]._id;
+        }
+
         const testUsers = (event.users || []).map((u) => {
             const obj = u.toObject ? u.toObject({ minimize: false }) : u;
             const name = resolveUserDisplayName(obj) || '';
             const email = (obj.email && String(obj.email).trim()) || '';
             const company = (obj.company && String(obj.company).trim()) || '';
             const label = [name, email, company].filter(Boolean).join(' · ') || String(obj._id);
+            const assignedId = obj.badgeConfigId ? String(obj.badgeConfigId) : '';
+            const effectiveId = assignedId && badgeNameById[assignedId] ? assignedId : defaultBadgeId;
+            const templateName = (effectiveId && badgeNameById[effectiveId]) || 'Default';
+            const isCustom = !!(assignedId && badgeNameById[assignedId]);
             return {
                 id: String(obj._id),
                 label,
-                badgeConfigId: obj.badgeConfigId ? String(obj.badgeConfigId) : '',
+                badgeConfigId: assignedId,
+                effectiveBadgeConfigId: effectiveId || '',
+                templateName,
+                isCustom,
             };
         });
 
@@ -60,11 +82,7 @@ exports.renderBadgeDesignPage = async (req, res) => {
             event,
             formConfig: formConfig || { sections: [] },
             badgeConfig,
-            badgeConfigs: badgeConfigs.map((b) => ({
-                _id: String(b._id),
-                name: b.name || 'Badge',
-                isDefault: !!b.isDefault,
-            })),
+            badgeConfigs: badgeConfigSummaries,
             badgeFonts: getBadgeFontCatalog(),
             defaultBadgeFont: getDefaultBadgeFontFamily(),
             avantGardeFontUrl: getBadgeFontCssUrl('ITC Avant Garde Gothic Demi'),
