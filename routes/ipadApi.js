@@ -12,6 +12,7 @@ const eventsController = require('../controllers/eventsController');
 const stationCheckinController = require('../controllers/stationCheckinController');
 const badgeController = require('../controllers/badgeController');
 const { findUserAcrossLinkedEvents, listUsersAcrossLinkedEvents, userToPlain } = require('../utils/linkedCheckIn');
+const { resolveBadgeConfig } = require('../utils/badgeResolve');
 
 const router = express.Router();
 
@@ -295,17 +296,8 @@ router.get('/events/:eventId/badge-config', authenticateJwt, async (req, res) =>
       return;
     }
 
-    // 取得或建立 badge 配置
-    let badgeConfig = await BadgeConfig.findOne({ eventId });
-    if (!badgeConfig) {
-      badgeConfig = new BadgeConfig({
-        eventId,
-        name: 'Default Badge',
-        elements: []
-      });
-      await badgeConfig.save();
-    }
-
+    // 取得 default（或 ?badgeConfigId=）badge 配置
+    const badgeConfig = await resolveBadgeConfig(eventId, req.query && req.query.badgeConfigId);
     return res.json(serializeBadgeConfigForIpad(badgeConfig));
   } catch (err) {
     console.error('iPad API get badge config error:', err);
@@ -328,8 +320,8 @@ router.delete('/events/:eventId/badge-config/elements/:elementId', authenticateJ
       return;
     }
 
-    // 取得 badge 配置
-    const badgeConfig = await BadgeConfig.findOne({ eventId });
+    // 取得 badge 配置（可 ?badgeConfigId=；預設 default）
+    const badgeConfig = await resolveBadgeConfig(eventId, req.query && req.query.badgeConfigId);
     if (!badgeConfig) {
       return res.status(404).json({ message: 'Badge config not found' });
     }
@@ -373,11 +365,8 @@ router.put('/events/:eventId/badge-config', authenticateJwt, async (req, res) =>
       return;
     }
 
-    // 取得或建立 badge 配置
-    let badgeConfig = await BadgeConfig.findOne({ eventId });
-    if (!badgeConfig) {
-      badgeConfig = new BadgeConfig({ eventId });
-    }
+    // 取得或建立 badge 配置（body.badgeConfigId 可指定模板）
+    const badgeConfig = await resolveBadgeConfig(eventId, req.body && req.body.badgeConfigId);
 
     // 更新欄位（只更新有提供的欄位）
     if (name !== undefined) badgeConfig.name = name;

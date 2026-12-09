@@ -49,6 +49,12 @@ const badgeConfigSchema = new mongoose.Schema({
         required: true,
         default: 'Default Badge'
     },
+    /** 同一 event 可有多套模板；每位 user 可指定 badgeConfigId，冇則用 isDefault */
+    isDefault: {
+        type: Boolean,
+        default: false,
+        index: true
+    },
     // 標籤尺寸（毫米）
     // 預設：100×62；另支援 100×140（於 Badge Design 選擇）
     width: { type: Number, default: 100 }, // 寬度（mm）

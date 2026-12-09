@@ -1053,6 +1053,13 @@ exports.getEventUsersByEventID = async (req, res) => {
         if (eventForView.PaymentTickets && eventForView.PaymentTickets.length) {
             eventForView.PaymentTickets = normalizeTicketsForView(eventForView.PaymentTickets);
         }
+        const { ensureEventBadgeConfigs } = require('../utils/badgeResolve');
+        const badgeConfigDocs = await ensureEventBadgeConfigs(eventId);
+        const badgeConfigs = badgeConfigDocs.map((b) => ({
+            _id: String(b._id),
+            name: b.name || 'Badge',
+            isDefault: !!b.isDefault,
+        }));
         res.render('admin/users', {
             event: eventForView,
             formConfig,
@@ -1062,6 +1069,7 @@ exports.getEventUsersByEventID = async (req, res) => {
             // 跟後台頁面 CN/EN（res.locals.lang），唔係只跟 formConfig.defaultLanguage
             fieldOptionIndex: buildFieldOptionIndex(formConfig, res.locals.lang || formConfig.defaultLanguage || 'zh'),
             resolveFieldDisplayValue,
+            badgeConfigs,
         });
     } catch (error) {
         console.error('Error fetching event:', error);
@@ -2635,14 +2643,19 @@ exports.updateUser = async (req, res) => {
             // 更新字段值（包括 undefined 的情況，允許清空字段）
             if (updateData[key] !== undefined) {
                 const oldValue = user[key];
+                // badgeConfigId：空字串／null → 清走，改用 default 模板
+                let nextVal = updateData[key];
+                if (key === 'badgeConfigId' && (nextVal === '' || nextVal === null)) {
+                    nextVal = null;
+                }
                 // 直接設置字段值
-                user[key] = updateData[key];
+                user[key] = nextVal;
                 // 構建 MongoDB 更新路徑
                 if (userIndex !== -1) {
-                    updateFields[`users.${userIndex}.${key}`] = updateData[key];
+                    updateFields[`users.${userIndex}.${key}`] = nextVal;
                 }
-                updatedFields.push({ key, oldValue, newValue: updateData[key] });
-                console.log(`Updating field "${key}": ${oldValue} -> ${updateData[key]}`);
+                updatedFields.push({ key, oldValue, newValue: nextVal });
+                console.log(`Updating field "${key}": ${oldValue} -> ${nextVal}`);
             }
         });
         

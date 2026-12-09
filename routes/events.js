@@ -187,10 +187,15 @@ const guestListStorage = multer.memoryStorage();
 const guestListUpload = multer({ storage: guestListStorage }).single('file');
 router.post('/:eventId/guest-list/import', guestListUpload, eventsController.importGuestListFromExcel); // 導入 Excel 到 Guest List
 
-// Badge 設計路由
+// Badge 設計路由（configs 必須喺 :userId/image 之前）
 router.get('/:eventId/badges', badgeController.renderBadgeDesignPage); // 渲染 badge 設計頁面
-router.get('/:eventId/badges/config', badgeController.getBadgeConfig); // 獲取 badge 配置
-router.post('/:eventId/badges/config', badgeController.saveBadgeConfig); // 保存 badge 配置
+router.get('/:eventId/badges/config', badgeController.getBadgeConfig); // 獲取 badge 配置（可 ?badgeConfigId=）
+router.post('/:eventId/badges/config', badgeController.saveBadgeConfig); // 保存（body.badgeConfigId）
+router.get('/:eventId/badges/configs', badgeController.listBadgeConfigs);
+router.post('/:eventId/badges/configs', badgeController.createBadgeConfig);
+router.post('/:eventId/badges/configs/duplicate', badgeController.duplicateBadgeConfig);
+router.post('/:eventId/badges/configs/set-default', badgeController.setDefaultBadgeConfigHandler);
+router.delete('/:eventId/badges/configs/:badgeConfigId', badgeController.deleteBadgeConfig);
 router.post('/:eventId/badges/test-image', badgeController.generateTestImage); // 生成測試圖片
 router.get('/:eventId/badges/:userId/image', badgeController.generateBadgeImage); // 生成實際 badge 圖片
 

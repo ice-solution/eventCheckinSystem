@@ -34,7 +34,9 @@ const userSchema = new mongoose.Schema({
     scannedTreasureItems: [{ type: mongoose.Schema.Types.ObjectId }], // 已掃描的 Treasure Hunt 項目 ID 列表
     /** 專屬 Application 連結：已完成補填後不可再開改 */
     applicationCompleted: { type: Boolean, default: false },
-    applicationCompletedAt: { type: Date }
+    applicationCompletedAt: { type: Date },
+    /** 專用 Badge 模板（BadgeConfig._id）；空則用該 event 的 isDefault 模板 */
+    badgeConfigId: { type: mongoose.Schema.Types.ObjectId, ref: 'BadgeConfig', default: null }
 }, {
     strict: false // 允許保存 formConfig 中定義的動態字段（如 funcation_unit 等）
 });

@@ -101,6 +101,22 @@
             <div class="col-12">
                 <h2><%= t('badge_design.title') %> - <%= event.name %></h2>
                 <div class="d-flex flex-wrap align-items-center" style="gap: 8px; margin-top: 5px;">
+                    <label class="mb-0 font-weight-bold" for="badgeTemplateSelect"><%= t('badge_design.templateLabel') %></label>
+                    <select id="badgeTemplateSelect" class="form-control badge-toolbar-select" style="min-width: 220px; width: auto;">
+                        <% (typeof badgeConfigs !== 'undefined' && badgeConfigs ? badgeConfigs : []).forEach(function(bc) { %>
+                            <option value="<%= bc._id %>" <%= String(badgeConfig._id) === String(bc._id) ? 'selected' : '' %>>
+                                <%= bc.name %><%= bc.isDefault ? ' (' + t('badge_design.templateDefault') + ')' : '' %>
+                            </option>
+                        <% }) %>
+                    </select>
+                    <input type="text" id="badgeTemplateName" class="form-control" style="min-width: 160px; max-width: 240px; width: auto;"
+                           value="<%= badgeConfig.name || '' %>" placeholder="<%= t('badge_design.templateName') %>">
+                    <button type="button" class="btn btn-outline-primary btn-sm" id="badgeTemplateNewBtn"><%= t('badge_design.templateNew') %></button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="badgeTemplateDupBtn"><%= t('badge_design.templateDuplicate') %></button>
+                    <button type="button" class="btn btn-outline-success btn-sm" id="badgeTemplateDefaultBtn" <%= badgeConfig.isDefault ? 'disabled' : '' %>><%= t('badge_design.templateSetDefault') %></button>
+                    <button type="button" class="btn btn-outline-danger btn-sm" id="badgeTemplateDeleteBtn"><%= t('badge_design.templateDelete') %></button>
+                </div>
+                <div class="d-flex flex-wrap align-items-center" style="gap: 8px; margin-top: 8px;">
                     <button class="btn btn-primary" onclick="saveConfig()"><i class="fa fa-save mr-1"></i><%= t('badge_design.saveConfig') %></button>
                     <label class="mb-0 small text-muted" for="testUserSelect"><%= t('badge_design.testUser') %></label>
                     <select id="testUserSelect" class="form-control badge-toolbar-select" style="min-width: 320px; max-width: 480px; width: auto;">
@@ -165,7 +181,8 @@
                     <div class="element-controls mt-4">
                         <h5><%= t('badge_design.customText') %></h5>
                         <div class="form-group">
-                            <input type="text" id="customTextInput" class="form-control" placeholder="<%= t('badge_design.customTextPlaceholder') %>">
+                            <textarea id="customTextInput" class="form-control" rows="3" placeholder="<%= t('badge_design.customTextPlaceholder') %>"></textarea>
+                            <small class="form-text text-muted"><%= t('badge_design.customTextHint') %></small>
                             <button class="btn btn-primary btn-sm mt-2" onclick="addCustomText()" style="width: 100%;"><%= t('badge_design.addToCanvas') %></button>
                         </div>
                     </div>
@@ -247,6 +264,7 @@
     jQuery(function($) {
         const eventId = '<%= eventId %>';
         const badgeConfig = <%- JSON.stringify(badgeConfig) %>;
+        let currentBadgeConfigId = String(badgeConfig._id || '');
 
         const _BD = {
             enterText: '<%= t("badge_design.enterTextAlert") %>',
@@ -257,6 +275,17 @@
             testImageFailed: '<%= t("badge_design.testImageFailed") %>',
             testImageError: '<%= t("badge_design.testImageError") %>',
             selectTestUser: '<%= t("badge_design.selectTestUser") %>',
+            contentLabel: '<%= t("badge_design.contentLabel") %>',
+            contentHint: '<%= t("badge_design.contentHint") %>',
+            templateSwitchConfirm: '<%= t("badge_design.templateSwitchConfirm") %>',
+            templateDeleteConfirm: '<%= t("badge_design.templateDeleteConfirm") %>',
+            templateDeleteOnly: '<%= t("badge_design.templateDeleteOnly") %>',
+            templateNewName: '<%= t("badge_design.templateNewName") %>',
+            templateCreateFailed: '<%= t("badge_design.templateCreateFailed") %>',
+            templateDupFailed: '<%= t("badge_design.templateDupFailed") %>',
+            templateDefaultFailed: '<%= t("badge_design.templateDefaultFailed") %>',
+            templateDeleteFailed: '<%= t("badge_design.templateDeleteFailed") %>',
+            templateDefaultLabel: '<%= t("badge_design.templateDefault") %>',
             clearConfirm: '<%= t("badge_design.clearConfirm") %>',
             deleteElementConfirm: '<%= t("badge_design.deleteElementConfirm") %>',
             deleteSelectedConfirm: '<%= t("badge_design.deleteSelectedConfirm") %>',
@@ -502,10 +531,17 @@
             if (chunk) parts.push(chunk);
             return parts.length ? parts : [token];
         }
+        function normalizeBadgeLineBreaks(text) {
+            return String(text == null ? '' : text)
+                .replace(/<br\s*\/?>/gi, '\n')
+                .replace(/\\r\\n/g, '\n')
+                .replace(/\\n/g, '\n')
+                .replace(/\r\n/g, '\n');
+        }
         function wrapText(ctx, text, maxWidth) {
             const limit = Math.max(1, Number(maxWidth) || 1);
             const out = [];
-            String(text == null ? '' : text).split(/\r?\n/).forEach(function (para) {
+            normalizeBadgeLineBreaks(text).split(/\r?\n/).forEach(function (para) {
                 if (para === '') { out.push(''); return; }
                 const tokens = tokenizeForWrap(para);
                 let line = '';
@@ -961,7 +997,16 @@
             container.show();
 
             if (element.type === 'text') {
+                const contentEsc = String(element.content || '')
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;');
                 const html = `
+                    <div class="form-group">
+                        <label>${_BD.contentLabel}</label>
+                        <textarea id="elementContent" class="form-control js-badge-prop" data-prop="content" data-value-type="string" rows="3">${contentEsc}</textarea>
+                        <small class="form-text text-muted">${_BD.contentHint}</small>
+                    </div>
                     <div class="form-group">
                         <div class="form-check">
                             <input type="checkbox" class="form-check-input js-badge-prop" id="elementFullWidth" data-prop="fullWidth" data-value-type="bool" ${element.fullWidth ? 'checked' : ''}>
@@ -1051,7 +1096,8 @@
                         'Content-Type': 'application/json'
                     },
                     body: JSON.stringify({
-                        name: badgeConfig.name || 'Default Badge',
+                        badgeConfigId: currentBadgeConfigId,
+                        name: ($('#badgeTemplateName').val() || '').trim() || badgeConfig.name || 'Default Badge',
                         width: badgeWidthMm,
                         height: badgeHeightMm,
                         dpi: BADGE_DPI,
@@ -1063,6 +1109,15 @@
 
                 const result = await response.json();
                 if (response.ok) {
+                    if (result.badgeConfig && result.badgeConfig.name) {
+                        badgeConfig.name = result.badgeConfig.name;
+                        badgeConfig.isDefault = !!result.badgeConfig.isDefault;
+                        $('#badgeTemplateName').val(result.badgeConfig.name);
+                        const defLabel = _BD.templateDefaultLabel || 'Default';
+                        $('#badgeTemplateSelect option:selected').text(
+                            result.badgeConfig.name + (result.badgeConfig.isDefault ? ' (' + defLabel + ')' : '')
+                        );
+                    }
                     alert(_BD.saveSuccess);
                 } else {
                     alert(_BD.saveFailed + result.message);
@@ -1080,7 +1135,7 @@
                 await saveConfig();
 
                 const selectedUserId = ($('#testUserSelect').val() || '').trim();
-                const payload = {};
+                const payload = { badgeConfigId: currentBadgeConfigId };
                 if (selectedUserId) {
                     payload.userId = selectedUserId;
                 }
@@ -1225,6 +1280,99 @@
             const key = $(this).val();
             if (!applyBadgeSize(key)) {
                 $(this).val(currentPresetKey);
+            }
+        });
+
+        function goBadgeTemplate(id) {
+            const q = id ? ('?badgeConfigId=' + encodeURIComponent(id)) : '';
+            window.location.href = '/events/' + eventId + '/badges' + q;
+        }
+
+        $('#badgeTemplateSelect').on('change', function () {
+            const nextId = ($(this).val() || '').trim();
+            if (!nextId || nextId === currentBadgeConfigId) return;
+            if (!confirm(_BD.templateSwitchConfirm)) {
+                $(this).val(currentBadgeConfigId);
+                return;
+            }
+            goBadgeTemplate(nextId);
+        });
+
+        $('#badgeTemplateNewBtn').on('click', async function () {
+            const name = (prompt(_BD.templateNewName, 'Custom Badge') || '').trim();
+            if (!name) return;
+            try {
+                const res = await fetch('/events/' + eventId + '/badges/configs', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    alert(_BD.templateCreateFailed + ': ' + (data.message || ''));
+                    return;
+                }
+                goBadgeTemplate(String(data.badgeConfig._id));
+            } catch (e) {
+                alert(_BD.templateCreateFailed);
+            }
+        });
+
+        $('#badgeTemplateDupBtn').on('click', async function () {
+            try {
+                await saveConfig();
+                const res = await fetch('/events/' + eventId + '/badges/configs/duplicate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ badgeConfigId: currentBadgeConfigId })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    alert(_BD.templateDupFailed + ': ' + (data.message || ''));
+                    return;
+                }
+                goBadgeTemplate(String(data.badgeConfig._id));
+            } catch (e) {
+                alert(_BD.templateDupFailed);
+            }
+        });
+
+        $('#badgeTemplateDefaultBtn').on('click', async function () {
+            try {
+                const res = await fetch('/events/' + eventId + '/badges/configs/set-default', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ badgeConfigId: currentBadgeConfigId })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    alert(_BD.templateDefaultFailed + ': ' + (data.message || ''));
+                    return;
+                }
+                goBadgeTemplate(currentBadgeConfigId);
+            } catch (e) {
+                alert(_BD.templateDefaultFailed);
+            }
+        });
+
+        $('#badgeTemplateDeleteBtn').on('click', async function () {
+            if ($('#badgeTemplateSelect option').length <= 1) {
+                alert(_BD.templateDeleteOnly);
+                return;
+            }
+            if (!confirm(_BD.templateDeleteConfirm)) return;
+            try {
+                const res = await fetch('/events/' + eventId + '/badges/configs/' + encodeURIComponent(currentBadgeConfigId), {
+                    method: 'DELETE'
+                });
+                const data = await res.json().catch(function () { return {}; });
+                if (!res.ok) {
+                    alert(_BD.templateDeleteFailed + ': ' + (data.message || ''));
+                    return;
+                }
+                goBadgeTemplate('');
+            } catch (e) {
+                alert(_BD.templateDeleteFailed);
             }
         });
 

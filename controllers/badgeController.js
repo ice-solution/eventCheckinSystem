@@ -7,6 +7,12 @@ const fs = require('fs');
 const { registerBadgeFonts, formatCanvasFont, getBadgeFontCatalog, getDefaultBadgeFontFamily, getBadgeFontCssUrl } = require('../utils/badgeFonts');
 const { resolveUserDisplayName } = require('../utils/userDisplayName');
 const { findUserAcrossLinkedEvents } = require('../utils/linkedCheckIn');
+const {
+    normalizeBadgeLineBreaks,
+    ensureEventBadgeConfigs,
+    resolveBadgeConfig,
+    setDefaultBadgeConfig,
+} = require('../utils/badgeResolve');
 
 // 動態載入 canvas（如果可用）
 let createCanvas, loadImage;
@@ -32,16 +38,9 @@ exports.renderBadgeDesignPage = async (req, res) => {
         // 獲取表單配置
         const formConfig = await FormConfig.findOne({ eventId });
         
-        // 獲取或創建 badge 配置
-        let badgeConfig = await BadgeConfig.findOne({ eventId });
-        if (!badgeConfig) {
-            badgeConfig = new BadgeConfig({
-                eventId,
-                name: 'Default Badge',
-                elements: []
-            });
-            await badgeConfig.save();
-        }
+        const badgeConfigs = await ensureEventBadgeConfigs(eventId);
+        const requestedId = (req.query && req.query.badgeConfigId) || '';
+        const badgeConfig = await resolveBadgeConfig(eventId, requestedId);
         
         const testUsers = (event.users || []).map((u) => {
             const obj = u.toObject ? u.toObject({ minimize: false }) : u;
@@ -56,6 +55,11 @@ exports.renderBadgeDesignPage = async (req, res) => {
             event,
             formConfig: formConfig || { sections: [] },
             badgeConfig,
+            badgeConfigs: badgeConfigs.map((b) => ({
+                _id: String(b._id),
+                name: b.name || 'Badge',
+                isDefault: !!b.isDefault,
+            })),
             badgeFonts: getBadgeFontCatalog(),
             defaultBadgeFont: getDefaultBadgeFontFamily(),
             avantGardeFontUrl: getBadgeFontCssUrl('ITC Avant Garde Gothic Demi'),
@@ -67,23 +71,35 @@ exports.renderBadgeDesignPage = async (req, res) => {
     }
 };
 
-// 獲取 badge 配置
+// 獲取 badge 配置（可 ?badgeConfigId=；預設回 default）
 exports.getBadgeConfig = async (req, res) => {
     const { eventId } = req.params;
     try {
-        let badgeConfig = await BadgeConfig.findOne({ eventId });
-        if (!badgeConfig) {
-            badgeConfig = new BadgeConfig({
-                eventId,
-                name: 'Default Badge',
-                elements: []
-            });
-            await badgeConfig.save();
-        }
+        const badgeConfig = await resolveBadgeConfig(eventId, req.query && req.query.badgeConfigId);
         res.json(badgeConfig);
     } catch (error) {
         console.error('Error fetching badge config:', error);
         res.status(500).json({ message: 'Error fetching badge config' });
+    }
+};
+
+// 列出 event 所有 badge 模板
+exports.listBadgeConfigs = async (req, res) => {
+    const { eventId } = req.params;
+    try {
+        const list = await ensureEventBadgeConfigs(eventId);
+        res.json({
+            badgeConfigs: list.map((b) => ({
+                _id: String(b._id),
+                name: b.name || 'Badge',
+                isDefault: !!b.isDefault,
+                width: b.width,
+                height: b.height,
+            })),
+        });
+    } catch (error) {
+        console.error('Error listing badge configs:', error);
+        res.status(500).json({ message: 'Error listing badge configs' });
     }
 };
 
@@ -103,17 +119,13 @@ function normalizeBadgeSizeMm(width, height) {
     return BADGE_SIZE_PRESETS[0];
 }
 
-// 保存 badge 配置
+// 保存 badge 配置（body.badgeConfigId 指定要改邊套；冇則改 default）
 exports.saveBadgeConfig = async (req, res) => {
     const { eventId } = req.params;
-    const { name, width, height, dpi, printOffsetXMm, printOffsetYMm, elements } = req.body;
+    const { badgeConfigId, name, width, height, dpi, printOffsetXMm, printOffsetYMm, elements } = req.body;
     
     try {
-        let badgeConfig = await BadgeConfig.findOne({ eventId });
-        
-        if (!badgeConfig) {
-            badgeConfig = new BadgeConfig({ eventId });
-        }
+        let badgeConfig = await resolveBadgeConfig(eventId, badgeConfigId);
         
         badgeConfig.name = name || badgeConfig.name;
         const size = normalizeBadgeSizeMm(
@@ -143,13 +155,121 @@ exports.saveBadgeConfig = async (req, res) => {
     }
 };
 
+// 新增空白模板（非 default）
+exports.createBadgeConfig = async (req, res) => {
+    const { eventId } = req.params;
+    const name = (req.body && req.body.name) || 'Custom Badge';
+    try {
+        await ensureEventBadgeConfigs(eventId);
+        const created = await BadgeConfig.create({
+            eventId,
+            name: String(name).trim() || 'Custom Badge',
+            isDefault: false,
+            elements: [],
+        });
+        res.status(201).json({ message: 'Badge config created', badgeConfig: created });
+    } catch (error) {
+        console.error('Error creating badge config:', error);
+        res.status(500).json({ message: 'Error creating badge config' });
+    }
+};
+
+// 複製現有模板
+exports.duplicateBadgeConfig = async (req, res) => {
+    const { eventId } = req.params;
+    const sourceId = (req.body && req.body.badgeConfigId) || (req.params && req.params.badgeConfigId);
+    try {
+        const source = await resolveBadgeConfig(eventId, sourceId);
+        const plain = source.toObject ? source.toObject({ minimize: false }) : { ...source };
+        delete plain._id;
+        delete plain.createdAt;
+        delete plain.updatedAt;
+        delete plain.__v;
+        if (Array.isArray(plain.elements)) {
+            plain.elements = plain.elements.map((el) => {
+                const next = { ...(el.toObject ? el.toObject() : el) };
+                delete next._id;
+                return next;
+            });
+        }
+        const created = await BadgeConfig.create({
+            ...plain,
+            eventId,
+            name: `${source.name || 'Badge'} (copy)`,
+            isDefault: false,
+        });
+        res.status(201).json({ message: 'Badge config duplicated', badgeConfig: created });
+    } catch (error) {
+        console.error('Error duplicating badge config:', error);
+        res.status(500).json({ message: 'Error duplicating badge config' });
+    }
+};
+
+exports.setDefaultBadgeConfigHandler = async (req, res) => {
+    const { eventId } = req.params;
+    const badgeConfigId = (req.body && req.body.badgeConfigId) || req.params.badgeConfigId;
+    try {
+        const updated = await setDefaultBadgeConfig(eventId, badgeConfigId);
+        if (!updated) return res.status(404).json({ message: 'Badge config not found' });
+        res.json({ message: 'Default badge updated', badgeConfig: updated });
+    } catch (error) {
+        console.error('Error setting default badge:', error);
+        res.status(500).json({ message: 'Error setting default badge' });
+    }
+};
+
+exports.deleteBadgeConfig = async (req, res) => {
+    const { eventId, badgeConfigId } = req.params;
+    try {
+        const list = await ensureEventBadgeConfigs(eventId);
+        if (list.length <= 1) {
+            return res.status(400).json({ message: 'Cannot delete the only badge template' });
+        }
+        const target = list.find((b) => String(b._id) === String(badgeConfigId));
+        if (!target) return res.status(404).json({ message: 'Badge config not found' });
+
+        const wasDefault = !!target.isDefault;
+        await BadgeConfig.deleteOne({ _id: target._id, eventId });
+
+        if (wasDefault) {
+            const remaining = await BadgeConfig.find({ eventId }).sort({ createdAt: 1 });
+            if (remaining[0]) {
+                remaining[0].isDefault = true;
+                await remaining[0].save();
+            }
+        }
+
+        // 清走仲指住已刪模板嘅 user.badgeConfigId
+        const event = await Event.findById(eventId);
+        if (event && Array.isArray(event.users)) {
+            let changed = false;
+            event.users.forEach((u) => {
+                if (u && u.badgeConfigId && String(u.badgeConfigId) === String(badgeConfigId)) {
+                    u.badgeConfigId = undefined;
+                    changed = true;
+                }
+            });
+            if (changed) {
+                event.markModified('users');
+                await event.save();
+            }
+        }
+
+        res.json({ message: 'Badge config deleted' });
+    } catch (error) {
+        console.error('Error deleting badge config:', error);
+        res.status(500).json({ message: 'Error deleting badge config' });
+    }
+};
+
 // 生成測試圖片
 exports.generateTestImage = async (req, res) => {
     const { eventId } = req.params;
     const userId = req.body && req.body.userId;
+    const badgeConfigId = req.body && req.body.badgeConfigId;
     
     try {
-        const badgeConfig = await BadgeConfig.findOne({ eventId });
+        const badgeConfig = await resolveBadgeConfig(eventId, badgeConfigId);
         if (!badgeConfig) {
             return res.status(404).json({ message: 'Badge config not found' });
         }
@@ -236,15 +356,15 @@ exports.generateUserBadgeImage = async (eventId, userId) => {
         throw err;
     }
 
-    const badgeConfig = await BadgeConfig.findOne({ eventId });
+    const user = found.user;
+    const userObject = user.toObject ? user.toObject({ minimize: false }) : user;
+    const badgeConfig = await resolveBadgeConfig(eventId, userObject.badgeConfigId);
     if (!badgeConfig) {
         const err = new Error('Badge config not found. Please configure badge design first.');
         err.status = 404;
         throw err;
     }
 
-    const user = found.user;
-    const userObject = user.toObject ? user.toObject({ minimize: false }) : user;
     const userData = {
         user: userObject,
         qrcodeUrl: `https://api.qrserver.com/v1/create-qr-code/?data=${user._id}&size=200x200`
@@ -538,7 +658,7 @@ function emptyIfDash(value) {
     return s === '-' ? '' : s;
 }
 
-// 替換變量
+// 替換變量（之後正規化 \\n / <br> 為真正換行）
 function replaceVariables(text, data) {
     if (!text) return '';
     
@@ -559,6 +679,6 @@ function replaceVariables(text, data) {
         }
     });
     
-    return text;
+    return normalizeBadgeLineBreaks(text);
 }
 
