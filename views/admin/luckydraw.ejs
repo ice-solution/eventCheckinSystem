@@ -88,7 +88,7 @@
                                                 <td><%= winner.table || '–' %></td>
                                             <% } %>
                                             <td><%= winner.prizeName || 'Random prize' %></td>
-                                            <td><%= winner.wonAt ? new Date(winner.wonAt).toLocaleString('en-US', { timeZone: 'Asia/Taipei' }) : 'N/A' %></td>
+                                            <td><%= winner.wonAt ? new Date(winner.wonAt).toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : 'N/A' %></td>
                                             <td>
                                                 <button class="btn btn-danger btn-sm delete-winner"
                                                         data-winner-id="<%= winner._id %>"

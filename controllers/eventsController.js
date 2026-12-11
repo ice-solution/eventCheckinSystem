@@ -5261,7 +5261,8 @@ exports.exportLuckydrawList = async (req, res) => {
             const obj = {
                 order: row.order,
                 prizeName: row.prizeName || '',
-                wonAt: row.wonAt ? new Date(row.wonAt).toLocaleString('zh-TW', {
+                wonAt: row.wonAt ? new Date(row.wonAt).toLocaleString('zh-HK', {
+                    timeZone: 'Asia/Hong_Kong',
                     year: 'numeric',
                     month: '2-digit',
                     day: '2-digit',
