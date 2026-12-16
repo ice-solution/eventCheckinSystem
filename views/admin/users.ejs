@@ -287,13 +287,63 @@
             overflow: hidden;
         }
         .users-table-area .table-search-btn-container {
-            margin-bottom: 10px;
-            margin-right: 20px;
-            text-align: right;
+            margin-bottom: 12px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 10px;
         }
         .users-table-area .table-search-btn-container .btn-sm {
             padding: 6px 12px;
             font-size: 13px;
+            flex-shrink: 0;
+        }
+        .users-table-area .global-search-wrap {
+            position: relative;
+            flex: 1 1 240px;
+            max-width: 420px;
+            min-width: 180px;
+        }
+        .users-table-area .global-search-wrap .fa-search {
+            position: absolute;
+            left: 12px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #94a3b8;
+            font-size: 13px;
+            pointer-events: none;
+        }
+        .users-table-area #globalUserSearch {
+            width: 100%;
+            padding: 8px 32px 8px 34px;
+            border: 1px solid #d0d7e2;
+            border-radius: 8px;
+            font-size: 14px;
+            line-height: 1.3;
+            background: #fff;
+        }
+        .users-table-area #globalUserSearch:focus {
+            outline: none;
+            border-color: #5b8def;
+            box-shadow: 0 0 0 3px rgba(91, 141, 239, 0.15);
+        }
+        .users-table-area #globalUserSearchClear {
+            position: absolute;
+            right: 6px;
+            top: 50%;
+            transform: translateY(-50%);
+            border: none;
+            background: transparent;
+            color: #94a3b8;
+            font-size: 18px;
+            line-height: 1;
+            padding: 4px 8px;
+            cursor: pointer;
+            display: none;
+        }
+        .users-table-area #globalUserSearchClear:hover {
+            color: #64748b;
         }
         #usersTable_wrapper.dataTables_wrapper {
             width: 100% !important;
@@ -1562,10 +1612,17 @@
                             </div>
 
                             <div class="users-table-area">
-                            <!-- Search Button (positioned above table) -->
+                            <!-- Global search（即時）+ 進階搜尋按鈕 -->
                             <div class="table-search-btn-container">
+                                <div class="global-search-wrap">
+                                    <i class="fa fa-search" aria-hidden="true"></i>
+                                    <input type="search" id="globalUserSearch" autocomplete="off"
+                                           placeholder="<%= t('users.globalSearchPlaceholder') %>"
+                                           aria-label="<%= t('users.globalSearchPlaceholder') %>">
+                                    <button type="button" id="globalUserSearchClear" title="<%= t('users.clearGlobalSearch') %>">&times;</button>
+                                </div>
                                 <button id="filterBtn" class="btn btn-secondary btn-sm" type="button">
-                                    <i class="fa fa-search"></i> <%= t('users.searchBtn') %>
+                                    <i class="fa fa-filter"></i> <%= t('users.searchBtn') %>
                                 </button>
                             </div>
 
@@ -1991,6 +2048,31 @@ const _US = {
             allUserIds.push('<%= user._id %>');
         <% }); %>
 
+        // 每位賓客嘅全域搜尋索引（所有純量欄位，唔限可見 column）
+        const globalSearchBlobsById = {};
+        <% event.users.forEach(user => {
+            const userRow = user && typeof user.toObject === 'function' ? user.toObject({ minimize: false }) : user;
+            const parts = [];
+            if (userRow && typeof userRow === 'object') {
+                Object.keys(userRow).forEach(function(k) {
+                    const v = userRow[k];
+                    if (v == null) return;
+                    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+                        parts.push(String(v));
+                    } else if (Array.isArray(v)) {
+                        v.forEach(function(item) {
+                            if (item != null && (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')) {
+                                parts.push(String(item));
+                            }
+                        });
+                    }
+                });
+            }
+            const blob = parts.join('\u001e').toLowerCase();
+        %>
+        globalSearchBlobsById['<%= user._id %>'] = <%- JSON.stringify(blob) %>;
+        <% }); %>
+
         // Global set to track selected user IDs across all pages
         const selectedUserIds = new Set();
 
@@ -2153,8 +2235,25 @@ const _US = {
 
         // 條件陣列：{ field: 'name', term: 'john doe' }，須全部符合 (AND)
         let advancedSearchConditions = [];
+        // 全域搜尋（即時；同進階搜尋可同時生效）
+        let globalSearchTerm = '';
+        let globalSearchDebounceTimer = null;
 
         $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
+            if (!settings.nTable || settings.nTable.id !== 'usersTable') return true;
+
+            // 1) 全域搜尋：任何欄位資料
+            if (globalSearchTerm) {
+                const row = table.row(dataIndex).node();
+                const id = row ? (row.getAttribute('data-id') || '') : '';
+                const blob = (globalSearchBlobsById[id] || '').toLowerCase();
+                const cellText = (data || []).join('\u001e').toLowerCase();
+                if (blob.indexOf(globalSearchTerm) === -1 && cellText.indexOf(globalSearchTerm) === -1) {
+                    return false;
+                }
+            }
+
+            // 2) 進階搜尋：指定欄位 AND
             if (advancedSearchConditions.length === 0) return true;
             const row = table.row(dataIndex).node();
             const $row = $(row);
@@ -2166,6 +2265,33 @@ const _US = {
                 if (cellText.indexOf(term) === -1) return false; // 任一條件不符合則不顯示
             }
             return true;
+        });
+
+        function applyGlobalSearch(raw) {
+            globalSearchTerm = String(raw || '').trim().toLowerCase();
+            const $clear = $('#globalUserSearchClear');
+            if (globalSearchTerm) $clear.show(); else $clear.hide();
+            table.draw();
+        }
+
+        $('#globalUserSearch').on('input', function() {
+            const val = $(this).val();
+            clearTimeout(globalSearchDebounceTimer);
+            globalSearchDebounceTimer = setTimeout(function() {
+                applyGlobalSearch(val);
+            }, 150);
+        });
+
+        $('#globalUserSearch').on('keydown', function(e) {
+            if (e.key === 'Escape') {
+                $(this).val('');
+                applyGlobalSearch('');
+            }
+        });
+
+        $('#globalUserSearchClear').on('click', function() {
+            $('#globalUserSearch').val('').focus();
+            applyGlobalSearch('');
         });
 
         function readConditionsFromForm() {

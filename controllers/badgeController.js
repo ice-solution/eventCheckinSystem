@@ -485,27 +485,42 @@ function isCjkChar(ch) {
     return /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/.test(ch);
 }
 
+/** 唔應出現喺行首（避免 ")" 獨行） */
+function isLineStartForbidden(ch) {
+    return /[\)）\]】》」』、，。．；：！？,.!?;:％%]/.test(ch);
+}
+
+/** 唔應出現喺行尾（避免 "(" 留喺行末） */
+function isLineEndForbidden(ch) {
+    return /[\(（\[【《「『]/.test(ch);
+}
+
+/** 標點／符號逐個 token，唔好併入英文詞 */
+function isPunctuationTokenChar(ch) {
+    return isLineStartForbidden(ch) || isLineEndForbidden(ch);
+}
+
 function tokenizeForWrap(para) {
     const tokens = [];
     let latin = '';
+    const flushLatin = () => {
+        if (latin) {
+            tokens.push(latin);
+            latin = '';
+        }
+    };
     for (const ch of String(para || '')) {
         if (/\s/.test(ch)) {
-            if (latin) {
-                tokens.push(latin);
-                latin = '';
-            }
+            flushLatin();
             tokens.push(ch);
-        } else if (isCjkChar(ch)) {
-            if (latin) {
-                tokens.push(latin);
-                latin = '';
-            }
+        } else if (isCjkChar(ch) || isPunctuationTokenChar(ch)) {
+            flushLatin();
             tokens.push(ch);
         } else {
             latin += ch;
         }
     }
-    if (latin) tokens.push(latin);
+    flushLatin();
     return tokens;
 }
 
@@ -525,7 +540,7 @@ function breakLongToken(ctx, token, maxWidth) {
     return parts.length ? parts : [token];
 }
 
-// 文字換行：跟 maxWidth；支援中文逐字、英文按詞、手動 \n
+// 文字換行：跟 maxWidth；支援中文逐字、英文按詞、手動 \n；中文行首/行尾禁則
 function wrapText(ctx, text, maxWidth) {
     const limit = Math.max(1, Number(maxWidth) || 1);
     const out = [];
@@ -544,10 +559,22 @@ function wrapText(ctx, text, maxWidth) {
                 line = test;
                 return;
             }
+            // 行首禁則：唔好讓 ")" 獨行，寧願本行輕微超出闊度
+            if (tok && isLineStartForbidden(tok[0]) && line) {
+                line = test;
+                return;
+            }
+            // 行尾禁則：唔好讓 "(" 留喺行末，連去下一行
+            let carried = '';
+            while (line && isLineEndForbidden(line[line.length - 1])) {
+                carried = line[line.length - 1] + carried;
+                line = line.slice(0, -1);
+            }
             if (line.replace(/\s+$/, '') !== '') {
                 out.push(line.replace(/\s+$/, ''));
             }
             let next = /^\s+$/.test(tok) ? '' : tok;
+            next = carried + next;
             if (next && ctx.measureText(next).width > limit) {
                 const chunks = breakLongToken(ctx, next, limit);
                 chunks.slice(0, -1).forEach((c) => out.push(c));
@@ -567,6 +594,8 @@ async function drawText(ctx, element, data, dimensions) {
     
     // 替換動態變量
     content = replaceVariables(content, data);
+    // 空變數造成尾部多餘換行（例如 company\\n + 空 company_name2）唔好留空白行
+    content = content.replace(/[\r\n]+$/g, '');
     // 值為 '-' 或空則不顯示此元素
     if (content.trim() === '') return;
     
@@ -576,7 +605,7 @@ async function drawText(ctx, element, data, dimensions) {
     const actualFontSize = Math.round(baseFontSize * (sizePercent / 100));
     
     // 設置字體樣式
-    ctx.font = formatCanvasFont(element, actualFontSize);
+    ctx.font = formatCanvasFont(element, actualFontSize, content);
     ctx.fillStyle = element.color || '#000000';
     
     // 處理 fullWidth：佔滿可用寬度，但左右各留約 5mm，避免列印裁字

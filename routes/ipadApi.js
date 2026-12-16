@@ -11,7 +11,13 @@ const formConfigController = require('../controllers/formConfigController');
 const eventsController = require('../controllers/eventsController');
 const stationCheckinController = require('../controllers/stationCheckinController');
 const badgeController = require('../controllers/badgeController');
-const { findUserAcrossLinkedEvents, listUsersAcrossLinkedEvents, userToPlain } = require('../utils/linkedCheckIn');
+const {
+  findUserAcrossLinkedEvents,
+  listUsersAcrossLinkedEvents,
+  searchUsersAcrossLinkedEvents,
+  userToPlain,
+  enrichUserForCheckInList
+} = require('../utils/linkedCheckIn');
 const { resolveBadgeConfig } = require('../utils/badgeResolve');
 
 const router = express.Router();
@@ -84,8 +90,10 @@ router.get('/events', authenticateJwt, async (req, res) => {
 });
 
 // 3) 透過 event _id 拿到 users（含 linked check-in events）
+// 可選 ?q= 關鍵字：喺 root + linked events 搜尋（姓名／email／電話／動態欄位）
 router.get('/events/:eventId/users', authenticateJwt, async (req, res) => {
   const { eventId } = req.params;
+  const q = (req.query && (req.query.q || req.query.search || req.query.keyword)) || '';
   try {
     const event = await Event.findById(eventId).select({ owner: 1, linkedCheckInEventIds: 1 });
     if (!event) {
@@ -96,10 +104,39 @@ router.get('/events/:eventId/users', authenticateJwt, async (req, res) => {
       return;
     }
 
+    if (String(q).trim()) {
+      const limit = parseInt(req.query.limit, 10) || 50;
+      const { users } = await searchUsersAcrossLinkedEvents(Event, eventId, q, { limit });
+      return res.json(users);
+    }
+
     const { users } = await listUsersAcrossLinkedEvents(Event, eventId);
     return res.json(users);
   } catch (err) {
     console.error('iPad API get users by event error:', err);
+    return res.status(500).json({ message: 'Server error' });
+  }
+});
+
+// 3a) 明確 search endpoint（同 ?q=；放喺 /users/:userId 之前避免被當成 userId）
+router.get('/events/:eventId/users/search', authenticateJwt, async (req, res) => {
+  const { eventId } = req.params;
+  const q = (req.query && (req.query.q || req.query.search || req.query.keyword)) || '';
+  try {
+    const event = await Event.findById(eventId).select({ owner: 1, linkedCheckInEventIds: 1 });
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found' });
+    }
+
+    if (!(await permission.assertJwtEventAccess(req, res, event))) {
+      return;
+    }
+
+    const limit = parseInt(req.query.limit, 10) || 50;
+    const { users } = await searchUsersAcrossLinkedEvents(Event, eventId, q, { limit });
+    return res.json(users);
+  } catch (err) {
+    console.error('iPad API search users error:', err);
     return res.status(500).json({ message: 'Server error' });
   }
 });
@@ -146,7 +183,7 @@ router.get('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const userObject = userToPlain(found.user);
+    const userObject = enrichUserForCheckInList(userToPlain(found.user));
     userObject._sourceEventId = found.sourceEventId;
     userObject._sourceEventName = found.sourceEventName;
     return res.json(userObject);
@@ -215,7 +252,7 @@ router.put('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
     await event.save();
 
     // 返回更新後的完整用戶資料（供簽到與修改個人資料共用）
-    const userObject = userToPlain(user);
+    const userObject = enrichUserForCheckInList(userToPlain(user));
     userObject._sourceEventId = found.sourceEventId;
     userObject._sourceEventName = found.sourceEventName;
     return res.json(userObject);

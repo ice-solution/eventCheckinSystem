@@ -381,6 +381,13 @@
                         if (visibleFields.length > 0) {
                             visibleFields.forEach(field => {
                                 let value = user[field.fieldName] || '-';
+                                // name 常係 email；優先用 displayName / 中英姓名方便 search
+                                if (field.fieldName === 'name') {
+                                    const better = user.displayName
+                                        || [user.chinesesurname, user.chinesegivenname].filter(Boolean).join('')
+                                        || [user.englishgivenname, user.englishsurname].filter(Boolean).join(' ');
+                                    if (better) value = better;
+                                }
                                 if (field.fieldName === 'name' && sourceTag && value !== '-') {
                                     value = value + sourceTag;
                                 }
@@ -389,7 +396,8 @@
                         } else {
                             // Default fields if no formConfig
                             rowData.push(user.email || '-');
-                            rowData.push((user.name || '-') + sourceTag);
+                            const label = user.displayName || user.name || '-';
+                            rowData.push(label + sourceTag);
                             rowData.push(user.phone || '-');
                         }
                         

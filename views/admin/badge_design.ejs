@@ -350,11 +350,19 @@
         const BADGE_FONTS = <%- JSON.stringify(typeof badgeFonts !== 'undefined' ? badgeFonts : [{ value: 'Arial', label: 'Arial', available: true }]) %>;
         const DEFAULT_BADGE_FONT = '<%= typeof defaultBadgeFont !== "undefined" ? defaultBadgeFont : "ITC Avant Garde Gothic Demi" %>';
 
-        function formatBadgeCanvasFont(element, actualFontSize) {
+        function hasBadgeCjkText(text) {
+            return /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/.test(String(text || ''));
+        }
+        function formatBadgeCanvasFont(element, actualFontSize, text) {
             const family = element.fontFamily || DEFAULT_BADGE_FONT;
             const weight = element.fontWeight || 'normal';
             const quoted = family.indexOf(' ') >= 0 ? '"' + family + '"' : family;
-            return weight + ' ' + actualFontSize + 'px ' + quoted + ', Arial, sans-serif';
+            // 預覽：中文優先系統黑體，避免大字號名 fallback 去 serif、細字號先用到 sans
+            const cjkStack = '"PingFang HK", "Heiti TC", "Hiragino Sans GB", "Noto Sans CJK TC", "Microsoft JhengHei", "Arial Unicode MS"';
+            if (hasBadgeCjkText(text)) {
+                return weight + ' ' + actualFontSize + 'px ' + cjkStack + ', ' + quoted + ', Arial, sans-serif';
+            }
+            return weight + ' ' + actualFontSize + 'px ' + quoted + ', ' + cjkStack + ', Arial, sans-serif';
         }
 
         // Canvas 尺寸：可選 100×62 或 100×140（mm）@ 300 DPI
@@ -529,25 +537,37 @@
             updateElementList();
         }
 
-        /** 中日韓可逐字斷行；英文優先空格；單字過長先逐字切 */
+        /** 中日韓可逐字斷行；英文優先空格；單字過長先逐字切；中文行首/行尾禁則 */
         function isCjkChar(ch) {
             return /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/.test(ch);
+        }
+        function isLineStartForbidden(ch) {
+            return /[\)）\]】》」』、，。．；：！？,.!?;:％%]/.test(ch);
+        }
+        function isLineEndForbidden(ch) {
+            return /[\(（\[【《「『]/.test(ch);
+        }
+        function isPunctuationTokenChar(ch) {
+            return isLineStartForbidden(ch) || isLineEndForbidden(ch);
         }
         function tokenizeForWrap(para) {
             const tokens = [];
             let latin = '';
+            function flushLatin() {
+                if (latin) { tokens.push(latin); latin = ''; }
+            }
             for (const ch of String(para || '')) {
                 if (/\s/.test(ch)) {
-                    if (latin) { tokens.push(latin); latin = ''; }
+                    flushLatin();
                     tokens.push(ch);
-                } else if (isCjkChar(ch)) {
-                    if (latin) { tokens.push(latin); latin = ''; }
+                } else if (isCjkChar(ch) || isPunctuationTokenChar(ch)) {
+                    flushLatin();
                     tokens.push(ch);
                 } else {
                     latin += ch;
                 }
             }
-            if (latin) tokens.push(latin);
+            flushLatin();
             return tokens;
         }
         function breakLongToken(ctx, token, maxWidth) {
@@ -585,8 +605,20 @@
                         line = test;
                         return;
                     }
+                    // 行首禁則：唔好讓 ")" 獨行
+                    if (tok && isLineStartForbidden(tok[0]) && line) {
+                        line = test;
+                        return;
+                    }
+                    // 行尾禁則：唔好讓 "(" 留喺行末
+                    let carried = '';
+                    while (line && isLineEndForbidden(line[line.length - 1])) {
+                        carried = line[line.length - 1] + carried;
+                        line = line.slice(0, -1);
+                    }
                     if (line.replace(/\s+$/, '') !== '') out.push(line.replace(/\s+$/, ''));
                     let next = /^\s+$/.test(tok) ? '' : tok;
+                    next = carried + next;
                     if (next && ctx.measureText(next).width > limit) {
                         const chunks = breakLongToken(ctx, next, limit);
                         chunks.slice(0, -1).forEach(function (c) { out.push(c); });
@@ -609,7 +641,6 @@
                 const sizePercent = element.size || 100;
                 const actualFontSize = Math.round(baseFontSize * (sizePercent / 100));
 
-                ctx.font = formatBadgeCanvasFont(element, actualFontSize);
                 ctx.fillStyle = element.color || '#000000';
 
                 // 處理 fullWidth：可用寬度，左右各留約 5mm
@@ -640,6 +671,7 @@
 
                 // 跟元素寬度換行（中文逐字；用你拉嘅框闊）
                 const content = element.content || '';
+                ctx.font = formatBadgeCanvasFont(element, actualFontSize, content);
                 const maxWidth = Math.max(1, elementWidth);
                 const lines = wrapText(ctx, content, maxWidth);
 

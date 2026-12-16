@@ -4,6 +4,7 @@
  */
 
 const mongoose = require('mongoose');
+const { resolveUserDisplayName } = require('./userDisplayName');
 
 function toObjectId(id) {
     if (!id) return null;
@@ -15,6 +16,32 @@ function toObjectId(id) {
 function userToPlain(user) {
     if (!user) return null;
     return user.toObject ? user.toObject({ minimize: false }) : { ...user };
+}
+
+/** 為 iPad／scan 名單補 displayName（中英姓名），方便 search */
+function enrichUserForCheckInList(plain) {
+    if (!plain || typeof plain !== 'object') return plain;
+    const displayName = resolveUserDisplayName(plain);
+    if (displayName) {
+        plain.displayName = displayName;
+    }
+    return plain;
+}
+
+function userMatchesSearchQuery(plain, query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return true;
+    if (!plain || typeof plain !== 'object') return false;
+
+    const chunks = [];
+    for (const [key, val] of Object.entries(plain)) {
+        if (key.startsWith('$')) continue;
+        if (val == null) continue;
+        if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+            chunks.push(String(val));
+        }
+    }
+    return chunks.join('\u001e').toLowerCase().includes(q);
 }
 
 /**
@@ -85,7 +112,7 @@ async function listUsersAcrossLinkedEvents(Event, rootEventId) {
         const id = u && u._id ? String(u._id) : '';
         if (!id || seen.has(id)) continue;
         seen.add(id);
-        const plain = userToPlain(u);
+        const plain = enrichUserForCheckInList(userToPlain(u));
         plain._sourceEventId = String(rootEvent._id);
         plain._sourceEventName = rootEvent.name || '';
         out.push(plain);
@@ -99,7 +126,7 @@ async function listUsersAcrossLinkedEvents(Event, rootEventId) {
             const id = u && u._id ? String(u._id) : '';
             if (!id || seen.has(id)) continue;
             seen.add(id);
-            const plain = userToPlain(u);
+            const plain = enrichUserForCheckInList(userToPlain(u));
             plain._sourceEventId = String(linkedEvent._id);
             plain._sourceEventName = linkedEvent.name || '';
             out.push(plain);
@@ -109,10 +136,32 @@ async function listUsersAcrossLinkedEvents(Event, rootEventId) {
     return { rootEvent, users: out };
 }
 
+/**
+ * Search root + linked event users (case-insensitive substring across string fields).
+ */
+async function searchUsersAcrossLinkedEvents(Event, rootEventId, query, options = {}) {
+    const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 200);
+    const q = String(query || '').trim();
+    const { rootEvent, users } = await listUsersAcrossLinkedEvents(Event, rootEventId);
+    if (!rootEvent) return { rootEvent: null, users: [] };
+    if (!q) return { rootEvent, users: users.slice(0, limit) };
+
+    const matched = [];
+    for (const u of users) {
+        if (userMatchesSearchQuery(u, q)) {
+            matched.push(u);
+            if (matched.length >= limit) break;
+        }
+    }
+    return { rootEvent, users: matched };
+}
+
 module.exports = {
     toObjectId,
     getLinkedEventIdStrings,
     findUserAcrossLinkedEvents,
     listUsersAcrossLinkedEvents,
-    userToPlain
+    searchUsersAcrossLinkedEvents,
+    userToPlain,
+    enrichUserForCheckInList
 };

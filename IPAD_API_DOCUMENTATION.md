@@ -78,11 +78,20 @@ curl "http://localhost:3377/api/ipad/events" \
 
 ---
 
-## 3) 用 Event `_id` 取得該活動的 users
+## 3) 用 Event `_id` 取得該活動的 users（含 linked check-in）
 
 ### URL
 
 `GET /api/ipad/events/:eventId/users`
+
+可選 query：
+
+| 參數 | 說明 |
+|------|------|
+| `q` / `search` / `keyword` | 關鍵字；會喺 **本活動 + linkedCheckInEventIds** 嘅 users 搜尋（姓名／email／電話／動態欄位） |
+| `limit` | 有 `q` 時最多回傳幾多筆（預設 50，上限 200） |
+
+亦可：`GET /api/ipad/events/:eventId/users/search?q=...`
 
 ### Header
 
@@ -101,11 +110,19 @@ EVENT_ID="(貼上 event _id)"
 
 curl "http://localhost:3377/api/ipad/events/$EVENT_ID/users" \
   -H "Authorization: Bearer $TOKEN"
+
+# 搜尋（含 linked event 名單）
+curl "http://localhost:3377/api/ipad/events/$EVENT_ID/users?q=陳&limit=30" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ### Response 說明
 
-回傳的是該 `Event` document 裡的 `users` 陣列（你系統目前的資料結構就是把 users 嵌在 event 內）。
+回傳 users 陣列；若 Event Settings 有設 `linkedCheckInEventIds`，會一併包含 linked event 嘅用戶。  
+每位用戶會有：
+
+- `_sourceEventId` / `_sourceEventName`：實際所屬活動
+- `displayName`：由中英姓名欄位組出嘅顯示名（即使 `name` 被填成 email）
 
 ---
 
