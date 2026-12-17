@@ -1,5 +1,6 @@
 const Event = require('../model/Event');
 const mongoose = require('mongoose');
+const { findUserAcrossLinkedEvents } = require('../utils/linkedCheckIn');
 
 function operatorName(req) {
     if (req.session && req.session.user && req.session.user.username) {
@@ -19,6 +20,17 @@ function findStation(event, stationId) {
 function findUser(event, userId) {
     if (!event.users) return null;
     return event.users.id(userId);
+}
+
+/** 本活動或 linked event 搵 user；回傳 { homeEvent, user } */
+async function resolveStationUser(rootEvent, userId) {
+    const local = findUser(rootEvent, userId);
+    if (local) {
+        return { homeEvent: rootEvent, user: local };
+    }
+    const found = await findUserAcrossLinkedEvents(Event, rootEvent._id, userId);
+    if (!found) return null;
+    return { homeEvent: found.event, user: found.user };
 }
 
 function alreadyCheckedIn(event, stationId, userId) {
@@ -366,10 +378,13 @@ async function performStationCheckIn(event, stationId, userId, checkedInBy) {
         return { status: 400, body: { message: 'Station is disabled' } };
     }
 
-    const user = findUser(event, userId);
-    if (!user) {
+    // 支援 linked event：VIP 人喺 linked，主場開分站都簽到到
+    const resolved = await resolveStationUser(event, userId);
+    if (!resolved) {
         return { status: 404, body: { message: 'User not found' } };
     }
+    const { homeEvent, user } = resolved;
+
     if (!isUserInStationList(station, userId)) {
         return {
             status: 400,
@@ -401,7 +416,11 @@ async function performStationCheckIn(event, stationId, userId, checkedInBy) {
         user.isCheckIn = true;
         user.checkInAt = now;
         entryCheckInApplied = true;
-        event.markModified('users');
+        homeEvent.markModified('users');
+        // user 住 linked event 時要先存 home；分站記錄寫喺 root event
+        if (String(homeEvent._id) !== String(event._id)) {
+            await homeEvent.save();
+        }
     }
 
     const record = {
@@ -415,6 +434,9 @@ async function performStationCheckIn(event, stationId, userId, checkedInBy) {
     event.stationCheckIns = event.stationCheckIns || [];
     event.stationCheckIns.push(record);
     event.markModified('stationCheckIns');
+    if (entryCheckInApplied && String(homeEvent._id) === String(event._id)) {
+        event.markModified('users');
+    }
     await event.save();
 
     const saved = event.stationCheckIns[event.stationCheckIns.length - 1];
@@ -494,7 +516,8 @@ exports.uncheckStationCheckIn = async (req, res) => {
         event.markModified('stationCheckIns');
         await event.save();
 
-        const user = findUser(event, userId);
+        const resolved = await resolveStationUser(event, userId);
+        const user = resolved ? resolved.user : null;
         return res.json({
             message: 'Station check-in removed',
             station: { _id: station._id, name: station.name },
@@ -540,7 +563,8 @@ exports.addUsersToStationList = async (req, res) => {
         const skipped = [];
 
         for (const id of userIds) {
-            const user = findUser(event, id);
+            const resolved = await resolveStationUser(event, id);
+            const user = resolved ? resolved.user : null;
             if (!user) {
                 skipped.push({ userId: id, reason: 'USER_NOT_FOUND' });
                 continue;
@@ -710,7 +734,8 @@ exports.importStationSectionList = async (req, res) => {
                     continue;
                 }
 
-                const user = findUser(event, id);
+                const resolvedImport = await resolveStationUser(event, id);
+                const user = resolvedImport ? resolvedImport.user : null;
                 if (!user) {
                     skipped.push({ userId: id, reason: 'USER_NOT_FOUND' });
                     continue;
@@ -815,10 +840,12 @@ exports.getStationSectionList = async (req, res) => {
                 .filter((r) => String(r.stationId) === String(stationId))
                 .map((r) => String(r.userId))
         );
-        const users = getAllowedUserIds(station)
-            .map((id) => findUser(event, id))
-            .filter(Boolean)
-            .map((u) => serializeListUser(u, checkedInUserIds.has(String(u._id))));
+        const users = [];
+        for (const id of getAllowedUserIds(station)) {
+            const resolved = await resolveStationUser(event, id);
+            if (!resolved) continue;
+            users.push(serializeListUser(resolved.user, checkedInUserIds.has(String(resolved.user._id))));
+        }
 
         return res.json({
             station: serializeStation(station, checkedInUserIds.size),
@@ -893,8 +920,9 @@ exports.getUserStationCheckIns = async (req, res) => {
             owner: 1,
         });
         if (!event) return res.status(404).json({ message: 'Event not found' });
-        const user = findUser(event, userId);
-        if (!user) return res.status(404).json({ message: 'User not found' });
+        const resolved = await resolveStationUser(event, userId);
+        if (!resolved) return res.status(404).json({ message: 'User not found' });
+        const user = resolved.user;
 
         const userRecords = (event.stationCheckIns || []).filter(
             (r) => String(r.userId) === String(userId)
