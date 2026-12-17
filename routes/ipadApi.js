@@ -18,6 +18,7 @@ const {
   userToPlain,
   enrichUserForCheckInList
 } = require('../utils/linkedCheckIn');
+const { invalidateMany: invalidateEventDocCaches } = require('../utils/eventDocCache');
 const { resolveBadgeConfig } = require('../utils/badgeResolve');
 
 const router = express.Router();
@@ -250,6 +251,9 @@ router.put('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
     event.markModified('users');
 
     await event.save();
+
+    // 短期 cache：簽到／改資料後清 cache
+    invalidateEventDocCaches([eventId, found.sourceEventId, event._id]);
 
     // 返回更新後的完整用戶資料（供簽到與修改個人資料共用）
     const userObject = enrichUserForCheckInList(userToPlain(user));

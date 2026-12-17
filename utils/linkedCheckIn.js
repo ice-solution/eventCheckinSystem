@@ -5,6 +5,7 @@
 
 const mongoose = require('mongoose');
 const { resolveUserDisplayName } = require('./userDisplayName');
+const { getEventLean } = require('./eventDocCache');
 
 function toObjectId(id) {
     if (!id) return null;
@@ -97,12 +98,13 @@ async function findUserAcrossLinkedEvents(Event, rootEventId, userId) {
 
 /**
  * Users for scan list: root event users + linked events' users (tagged with source).
+ * 讀取走 eventDocCache（記憶體／磁碟），避免每次都從 Atlas 拉成個大 document。
  */
 async function listUsersAcrossLinkedEvents(Event, rootEventId) {
     const rootOid = toObjectId(rootEventId);
     if (!rootOid) return { rootEvent: null, users: [] };
 
-    const rootEvent = await Event.findById(rootOid);
+    const rootEvent = await getEventLean(Event, rootOid);
     if (!rootEvent) return { rootEvent: null, users: [] };
 
     const out = [];
@@ -120,7 +122,7 @@ async function listUsersAcrossLinkedEvents(Event, rootEventId) {
 
     for (const lid of getLinkedEventIdStrings(rootEvent)) {
         if (lid === String(rootEvent._id)) continue;
-        const linkedEvent = await Event.findById(lid);
+        const linkedEvent = await getEventLean(Event, lid);
         if (!linkedEvent) continue;
         for (const u of linkedEvent.users || []) {
             const id = u && u._id ? String(u._id) : '';

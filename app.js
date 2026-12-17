@@ -117,13 +117,19 @@ app.use((req, res, next) => {
 mongoose.connect(process.env.MONGODB_URI, {
     useNewUrlParser: true,
     useUnifiedTopology: true,
+    maxPoolSize: 20,
+    serverSelectionTimeoutMS: 15000,
+    socketTimeoutMS: 45000,
 })
 .then(() => {
     createAdminUser(); // 創建 admin 用戶
     console.log('MongoDB 連接成功')
 })
 .catch(err => console.error('MongoDB 連接失敗:', err));
-mongoose.set('debug', true);
+// 預設關閉 query debug（會嚴重拖慢）；要開時設 MONGOOSE_DEBUG=true
+if (String(process.env.MONGOOSE_DEBUG || '').toLowerCase() === 'true') {
+    mongoose.set('debug', true);
+}
 // 登入路由
 
 app.get('/homepage', async (req, res) => {

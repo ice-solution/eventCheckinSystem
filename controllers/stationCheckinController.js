@@ -1,6 +1,7 @@
 const Event = require('../model/Event');
 const mongoose = require('mongoose');
 const { findUserAcrossLinkedEvents } = require('../utils/linkedCheckIn');
+const { invalidateMany: invalidateEventDocCaches } = require('../utils/eventDocCache');
 
 function operatorName(req) {
     if (req.session && req.session.user && req.session.user.username) {
@@ -438,6 +439,7 @@ async function performStationCheckIn(event, stationId, userId, checkedInBy) {
         event.markModified('users');
     }
     await event.save();
+    invalidateEventDocCaches([event._id, homeEvent._id]);
 
     const saved = event.stationCheckIns[event.stationCheckIns.length - 1];
     return {

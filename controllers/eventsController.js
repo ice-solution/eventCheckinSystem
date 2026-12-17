@@ -32,6 +32,7 @@ const { assertPayloadMaxLength } = require('../utils/formFieldMaxLength');
 const { getCurrencyUpper, getCurrencyLower } = require('../utils/currency');
 const { buildFieldOptionIndex, resolveFieldDisplayValue } = require('../utils/formOptionLabel');
 const { findUserAcrossLinkedEvents, listUsersAcrossLinkedEvents, userToPlain } = require('../utils/linkedCheckIn');
+const { getEventLean, invalidate: invalidateEventDocCache, invalidateMany: invalidateEventDocCaches } = require('../utils/eventDocCache');
 const {
     registrationFingerprint,
     findRecentDuplicateUser,
@@ -1008,7 +1009,8 @@ exports.getEventUsersByEventID = async (req, res) => {
             return res.redirect('/events/list');
         }
 
-        const event = await Event.findById(eventId);
+        // 短期 cache：避免每次開賓客頁都從 Atlas 拉 ~1MB+ document（可 10s+）
+        const event = await getEventLean(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -1535,6 +1537,7 @@ exports.addUserToEvent = async (req, res) => {
             event.markModified('users');
 
             await event.save(); // 保存事件
+            invalidateEventDocCache(event._id);
 
             // 獲取新用戶的 _id
             const savedUser = event.users[event.users.length - 1];
@@ -2247,6 +2250,7 @@ exports.removeUserFromEvent = async (req, res) => {
         // 從用戶數組中移除用戶
         event.users.splice(userIndex, 1);
         await event.save(); // 保存事件
+        invalidateEventDocCache(eventId);
 
         res.status(200).json(event);
     } catch (error) {
@@ -2706,6 +2710,9 @@ exports.updateUser = async (req, res) => {
         const userObject = updatedUser.toObject ? updatedUser.toObject({ minimize: false }) : updatedUser;
         userObject._sourceEventId = found.sourceEventId;
         userObject._sourceEventName = found.sourceEventName;
+
+        // 短期 cache：寫入後清主場 + home event
+        invalidateEventDocCaches([eventId, homeEventId, found.sourceEventId]);
         
         console.log('Updated user object after save:', JSON.stringify(userObject, null, 2));
         console.log('Updated fields:', updatedFields);
