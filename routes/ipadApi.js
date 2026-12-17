@@ -23,6 +23,34 @@ const { resolveBadgeConfig } = require('../utils/badgeResolve');
 
 const router = express.Router();
 
+/**
+ * 舊 iPad 只 filter visible：將 display===false 標成 visible=false（只改 response，唔寫 DB）。
+ * 邏輯放喺本檔，避免只 deploy ipadApi 時 formConfigController 未有新 export。
+ */
+function maskFormConfigForIpadClient(formConfigDoc) {
+  if (!formConfigDoc) return formConfigDoc;
+  const plain =
+    typeof formConfigDoc.toObject === 'function'
+      ? formConfigDoc.toObject({ minimize: false })
+      : typeof formConfigDoc.toJSON === 'function'
+        ? formConfigDoc.toJSON()
+        : { ...formConfigDoc };
+  const sections = Array.isArray(plain.sections)
+    ? plain.sections.map((section) => ({
+        ...section,
+        fields: Array.isArray(section.fields)
+          ? section.fields.map((field) => {
+              const displayOn =
+                field.display === undefined ? true : field.display !== false;
+              const visibleOn = field.visible !== false && displayOn;
+              return { ...field, visible: visibleOn };
+            })
+          : section.fields
+      }))
+    : plain.sections;
+  return { ...plain, sections };
+}
+
 /** iPad 不應拿到後台預覽用的 testImageUrl，避免誤印同一張 test image */
 function serializeBadgeConfigForIpad(badgeConfig) {
   const obj = badgeConfig && badgeConfig.toObject
@@ -163,7 +191,7 @@ router.get('/events/:eventId/registration-config', authenticateJwt, async (req, 
       if (body && body.success && body.formConfig) {
         return originalJson({
           ...body,
-          formConfig: formConfigController.maskFormConfigForIpadClient(body.formConfig)
+          formConfig: maskFormConfigForIpadClient(body.formConfig)
         });
       }
       return originalJson(body);
