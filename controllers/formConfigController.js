@@ -383,6 +383,29 @@ exports.getFormConfigForRender = (formConfigDoc) => {
     return migrateFormConfig(formConfigDoc);
 };
 
+/**
+ * 給舊 iPad（只 filter visible）用：display===false 嘅欄喺 response 標 visible=false。
+ * 唔寫 DB；後台 FormConfig 嘅 visible / display 原值不變。
+ */
+exports.maskFormConfigForIpadClient = (formConfigDoc) => {
+    const plain = toPlainFormConfig(migrateFormConfig(formConfigDoc));
+    if (!plain) return plain;
+    const sections = Array.isArray(plain.sections)
+        ? plain.sections.map((section) => ({
+            ...section,
+            fields: Array.isArray(section.fields)
+                ? section.fields.map((field) => {
+                    const displayOn =
+                        field.display === undefined ? true : field.display !== false;
+                    const visibleOn = field.visible !== false && displayOn;
+                    return { ...field, visible: visibleOn };
+                })
+                : section.fields
+        }))
+        : plain.sections;
+    return { ...plain, sections };
+};
+
 // 預設表單配置
 exports.getDefaultFormConfig = () => ({
     defaultLanguage: 'zh',

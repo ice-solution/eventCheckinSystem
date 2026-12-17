@@ -157,7 +157,17 @@ router.get('/events/:eventId/registration-config', authenticateJwt, async (req, 
       return;
     }
 
-    // 直接重用 formConfigController 的邏輯（會自動建立 default config & 做資料遷移）
+    // 重用 getFormConfig；回傳前將 display=false 標成 visible=false，舊 iPad 唔使改 App
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+      if (body && body.success && body.formConfig) {
+        return originalJson({
+          ...body,
+          formConfig: formConfigController.maskFormConfigForIpadClient(body.formConfig)
+        });
+      }
+      return originalJson(body);
+    };
     return formConfigController.getFormConfig(req, res);
   } catch (err) {
     console.error('iPad API get registration config error:', err);
