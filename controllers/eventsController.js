@@ -31,7 +31,13 @@ const { resolveUserDisplayName, ensureUserNameField } = require('../utils/userDi
 const { assertPayloadMaxLength } = require('../utils/formFieldMaxLength');
 const { getCurrencyUpper, getCurrencyLower } = require('../utils/currency');
 const { buildFieldOptionIndex, resolveFieldDisplayValue } = require('../utils/formOptionLabel');
-const { findUserAcrossLinkedEvents, listUsersAcrossLinkedEvents, userToPlain } = require('../utils/linkedCheckIn');
+const {
+    findUserAcrossLinkedEvents,
+    locateUserAcrossLinkedEvents,
+    updateEmbeddedUserFields,
+    listUsersAcrossLinkedEvents,
+    userToPlain
+} = require('../utils/linkedCheckIn');
 const { getEventLean, writeCache: writeEventDocCache } = require('../utils/eventDocCache');
 const {
     registrationFingerprint,
@@ -2563,12 +2569,12 @@ exports.getUserById = async (req, res) => {
     }
 };
 exports.updateUser = async (req, res) => {
-    const { eventId, userId } = req.params; // 從請求參數中獲取事件 ID 和用戶的 _id
-    const updateData = req.body; // 從請求中獲取更新的用戶信息
+    const { eventId, userId } = req.params;
+    const updateData = req.body || {};
 
     try {
-        // 支援 linked check-in：user 可能住喺 linked event
-        const found = await findUserAcrossLinkedEvents(Event, eventId, userId);
+        // Hotfix：cache 定位 + users.$ $set，唔 findById／save 成份 Event
+        const found = await locateUserAcrossLinkedEvents(Event, eventId, userId);
         if (!found) {
             const root = await Event.findById(eventId).select('_id');
             if (!root) {
@@ -2576,10 +2582,9 @@ exports.updateUser = async (req, res) => {
             }
             return res.status(404).json({ message: 'User not found' });
         }
-        const event = found.event;
-        const user = found.user;
-        const homeUserId = user._id;
-        const homeEventId = event._id;
+
+        const homeEventId = found.homeEventId;
+        const user = { ...found.user };
 
         const FormConfig = require('../model/FormConfig');
         const formConfigController = require('./formConfigController');
@@ -2588,139 +2593,62 @@ exports.updateUser = async (req, res) => {
             formConfig = formConfigController.getFormConfigForRender(formConfig);
             const lengthCheck = assertPayloadMaxLength(formConfig, updateData);
             if (!lengthCheck.ok) {
-                return res.status(400).json({ message: lengthCheck.message, fieldName: lengthCheck.fieldName, maxLength: lengthCheck.maxLength });
+                return res.status(400).json({
+                    message: lengthCheck.message,
+                    fieldName: lengthCheck.fieldName,
+                    maxLength: lengthCheck.maxLength
+                });
             }
         }
-        
-        // 處理 isCheckIn 特殊邏輯
-        let checkInUpdated = false;
+
+        const $set = { modified_at: new Date() };
+        const $unset = {};
+
         if (typeof updateData.isCheckIn !== 'undefined') {
             if (!user.isCheckIn && updateData.isCheckIn === true) {
+                $set.isCheckIn = true;
+                $set.checkInAt = new Date();
                 user.isCheckIn = true;
-                user.checkInAt = new Date();
-                checkInUpdated = true;
+                user.checkInAt = $set.checkInAt;
             } else if (updateData.isCheckIn === false) {
+                $set.isCheckIn = false;
+                $unset.checkInAt = 1;
                 user.isCheckIn = false;
-                user.checkInAt = undefined;
-                checkInUpdated = true;
+                delete user.checkInAt;
             }
         }
-        
-        // 動態更新所有傳入的欄位（包括 formConfig 中定義的動態字段）
-        // 排除 MongoDB 內部字段和特殊處理的字段
-        const excludedFields = ['_id', '__v', 'isCheckIn', 'checkInAt', 'create_at', 'modified_at', '_sourceEventId', '_sourceEventName'];
-        
-        // 記錄更新前的字段值（用於調試）
-        const updatedFields = [];
-        
-        // 構建更新對象，用於直接更新 MongoDB
-        const updateFields = {};
-        
-        // 獲取用戶索引（用於構建 MongoDB 更新路徑）— 用 home event
-        const userIndex = event.users.findIndex(u => u._id.toString() === homeUserId.toString());
-        
-        // 如果 isCheckIn 被更新，需要加入到 updateFields 中
-        if (checkInUpdated && userIndex !== -1) {
-            updateFields[`users.${userIndex}.isCheckIn`] = user.isCheckIn;
-            if (user.checkInAt) {
-                updateFields[`users.${userIndex}.checkInAt`] = user.checkInAt;
-            } else {
-                updateFields[`users.${userIndex}.checkInAt`] = null;
+
+        const excludedFields = [
+            '_id', '__v', 'isCheckIn', 'checkInAt', 'create_at', 'modified_at',
+            '_sourceEventId', '_sourceEventName'
+        ];
+
+        Object.keys(updateData).forEach((key) => {
+            if (excludedFields.includes(key)) return;
+            if (updateData[key] === undefined) return;
+            let nextVal = updateData[key];
+            if (key === 'badgeConfigId' && (nextVal === '' || nextVal === null)) {
+                nextVal = null;
             }
-            console.log(`Updating isCheckIn: ${user.isCheckIn}, checkInAt: ${user.checkInAt}`);
-        }
-        
-        Object.keys(updateData).forEach(key => {
-            // 跳過排除的字段
-            if (excludedFields.includes(key)) {
-                return;
-            }
-            
-            // 更新字段值（包括 undefined 的情況，允許清空字段）
-            if (updateData[key] !== undefined) {
-                const oldValue = user[key];
-                // badgeConfigId：空字串／null → 清走，改用 default 模板
-                let nextVal = updateData[key];
-                if (key === 'badgeConfigId' && (nextVal === '' || nextVal === null)) {
-                    nextVal = null;
-                }
-                // 直接設置字段值
-                user[key] = nextVal;
-                // 構建 MongoDB 更新路徑
-                if (userIndex !== -1) {
-                    updateFields[`users.${userIndex}.${key}`] = nextVal;
-                }
-                updatedFields.push({ key, oldValue, newValue: nextVal });
-                console.log(`Updating field "${key}": ${oldValue} -> ${nextVal}`);
-            }
+            $set[key] = nextVal;
+            user[key] = nextVal;
         });
-        
-        user.modified_at = new Date(); // 更新修改時間
-        if (userIndex !== -1) {
-            updateFields[`users.${userIndex}.modified_at`] = user.modified_at;
+
+        user.modified_at = $set.modified_at;
+
+        const result = await updateEmbeddedUserFields(Event, homeEventId, userId, { $set, $unset });
+        if (!result || (result.matchedCount === 0 && result.n === 0)) {
+            return res.status(404).json({ message: 'User not found' });
         }
-        
-        // 標記整個文檔為已修改，確保 Mongoose 保存所有字段
-        user.markModified('modified_at');
-        if (checkInUpdated) {
-            user.markModified('isCheckIn');
-            if (user.checkInAt) {
-                user.markModified('checkInAt');
-            }
-        }
-        if (updatedFields.length > 0) {
-            // 標記每個更新的字段為已修改
-            updatedFields.forEach(field => {
-                user.markModified(field.key);
-            });
-        }
-        
-        // 關鍵：標記整個 users 數組為已修改，確保嵌套子文檔的動態字段被保存
-        event.markModified('users');
-        
-        // 調試：檢查更新後的用戶對象
-        const userBeforeSave = user.toObject ? user.toObject() : user;
-        console.log('User object before save:', JSON.stringify(userBeforeSave, null, 2));
-        console.log('Update fields for MongoDB:', updateFields);
-        
-        // 使用 findByIdAndUpdate 直接更新，避免 Mongoose 序列化問題（必須用 user 所屬 home event）
-        // 確保 isCheckIn 和 checkInAt 也被包含在更新中
-        if (Object.keys(updateFields).length > 0) {
-            await Event.findByIdAndUpdate(homeEventId, {
-                $set: updateFields,
-                $setOnInsert: { modified_at: new Date() }
-            }, { new: true });
-        } else {
-            await event.save(); // 如果沒有動態字段，使用正常保存
-        }
-        
-        // 重新從數據庫獲取事件，確保獲取最新數據
-        const refreshedEvent = await Event.findById(homeEventId);
-        if (!refreshedEvent) {
-            return res.status(404).send('找不到事件');
-        }
-        
-        const updatedUser = refreshedEvent.users.id(homeUserId);
-        if (!updatedUser) {
-            return res.status(404).send('找不到更新後的用戶');
-        }
-        
-        // 使用 toObject() 確保所有字段都被序列化（包括動態字段）
-        // 使用 { minimize: false } 確保包含所有字段，即使是 undefined
-        const userObject = updatedUser.toObject ? updatedUser.toObject({ minimize: false }) : updatedUser;
-        userObject._sourceEventId = found.sourceEventId;
+
+        const userObject = { ...user };
+        userObject._sourceEventId = found.homeEventId;
         userObject._sourceEventName = found.sourceEventName;
 
-        // 短期 cache：用最新 home event 刷新（唔清，避免名單冷載）
-        writeEventDocCache(homeEventId, refreshedEvent);
-        
-        console.log('Updated user object after save:', JSON.stringify(userObject, null, 2));
-        console.log('Updated fields:', updatedFields);
-        
-        res.status(200).json(userObject); // 返回更新後的用戶資料（包含所有字段）
+        res.status(200).json(userObject);
     } catch (error) {
         console.error('Error updating user:', error);
-        res.status(400).json({ message: '更新用戶時出現錯誤', error: error.message }); // 返回錯誤信息
+        res.status(400).json({ message: '更新用戶時出現錯誤', error: error.message });
     }
 };
 exports.scanEventUsers = async (req, res) => {
@@ -6860,9 +6788,9 @@ exports.exportEventsCheckInList = async (req, res) => {
 // Check-in 用戶
 exports.checkInUser = async (req, res) => {
     const { eventId, userId } = req.params;
-    
+
     try {
-        const found = await findUserAcrossLinkedEvents(Event, eventId, userId);
+        const found = await locateUserAcrossLinkedEvents(Event, eventId, userId);
         if (!found) {
             const root = await Event.findById(eventId).select('_id');
             if (!root) {
@@ -6871,32 +6799,29 @@ exports.checkInUser = async (req, res) => {
             return res.status(404).json({ message: 'User not found in this event' });
         }
 
-        const event = found.event;
         const user = found.user;
-        
-        // 檢查用戶是否已經 check-in
         if (user.isCheckIn) {
             return res.status(400).json({ message: 'User has already checked in' });
         }
-        
-        // 更新用戶的 check-in 狀態（寫返 home event）
-        user.isCheckIn = true;
-        user.checkInAt = new Date(); // 添加 check-in 時間
-        event.markModified('users');
-        
-        await event.save();
-        
-        res.status(200).json({ 
+
+        const checkInAt = new Date();
+        const result = await updateEmbeddedUserFields(Event, found.homeEventId, userId, {
+            $set: { isCheckIn: true, checkInAt, modified_at: checkInAt }
+        });
+        if (!result || (result.matchedCount === 0 && result.n === 0)) {
+            return res.status(404).json({ message: 'User not found in this event' });
+        }
+
+        res.status(200).json({
             message: 'Check-in successful',
             user: {
                 name: user.name,
                 email: user.email,
-                checkInAt: user.checkInAt,
-                _sourceEventId: found.sourceEventId,
+                checkInAt,
+                _sourceEventId: found.homeEventId,
                 _sourceEventName: found.sourceEventName
             }
         });
-        
     } catch (error) {
         console.error('Error checking in user:', error);
         res.status(500).json({ message: 'Error checking in user' });

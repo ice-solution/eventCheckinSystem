@@ -12,13 +12,13 @@ const eventsController = require('../controllers/eventsController');
 const stationCheckinController = require('../controllers/stationCheckinController');
 const badgeController = require('../controllers/badgeController');
 const {
-  findUserAcrossLinkedEvents,
+  locateUserAcrossLinkedEvents,
+  updateEmbeddedUserFields,
   listUsersAcrossLinkedEvents,
   searchUsersAcrossLinkedEvents,
   userToPlain,
   enrichUserForCheckInList
 } = require('../utils/linkedCheckIn');
-const { writeCache: writeEventDocCache } = require('../utils/eventDocCache');
 const { resolveBadgeConfig } = require('../utils/badgeResolve');
 
 const router = express.Router();
@@ -217,13 +217,13 @@ router.get('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
       return;
     }
 
-    const found = await findUserAcrossLinkedEvents(Event, eventId, userId);
+    const found = await locateUserAcrossLinkedEvents(Event, eventId, userId);
     if (!found) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const userObject = enrichUserForCheckInList(userToPlain(found.user));
-    userObject._sourceEventId = found.sourceEventId;
+    const userObject = enrichUserForCheckInList({ ...found.user });
+    userObject._sourceEventId = found.homeEventId;
     userObject._sourceEventName = found.sourceEventName;
     return res.json(userObject);
   } catch (err) {
@@ -233,6 +233,7 @@ router.get('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
 });
 
 // 4) 更新用戶 checkin 狀態（寫返 user 所屬 home event；支援 linked check-in）
+// Hotfix：用 users.$ $set，唔 load／save 成份 Event
 router.put('/events/:eventId/users/:userId', authenticateJwt, async (req, res) => {
   const { eventId, userId } = req.params;
   const updateData = req.body || {};
@@ -247,55 +248,46 @@ router.put('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
       return;
     }
 
-    const found = await findUserAcrossLinkedEvents(Event, eventId, userId);
+    const found = await locateUserAcrossLinkedEvents(Event, eventId, userId);
     if (!found) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const event = found.event;
-    const user = found.user;
+    const user = { ...found.user };
+    const $set = { modified_at: new Date() };
+    const $unset = {};
 
-    // 處理 isCheckIn 特殊邏輯（和 eventsController.updateUser 一樣）
-    let checkInUpdated = false;
     if (typeof updateData.isCheckIn !== 'undefined') {
       if (!user.isCheckIn && updateData.isCheckIn === true) {
+        $set.isCheckIn = true;
+        $set.checkInAt = new Date();
         user.isCheckIn = true;
-        user.checkInAt = new Date();
-        checkInUpdated = true;
+        user.checkInAt = $set.checkInAt;
       } else if (updateData.isCheckIn === false) {
+        $set.isCheckIn = false;
+        $unset.checkInAt = 1;
         user.isCheckIn = false;
-        user.checkInAt = undefined;
-        checkInUpdated = true;
+        delete user.checkInAt;
       }
     }
 
-    // 更新其他字段（排除內部字段）
     const excludedFields = ['_id', '__v', 'isCheckIn', 'checkInAt', 'create_at', 'modified_at', '_sourceEventId', '_sourceEventName'];
-    Object.keys(updateData).forEach(key => {
+    Object.keys(updateData).forEach((key) => {
       if (!excludedFields.includes(key) && updateData[key] !== undefined) {
+        $set[key] = updateData[key];
         user[key] = updateData[key];
       }
     });
 
-    user.modified_at = new Date();
+    user.modified_at = $set.modified_at;
 
-    // 標記為已修改
-    if (checkInUpdated) {
-      user.markModified('isCheckIn');
-      if (user.checkInAt) {
-        user.markModified('checkInAt');
-      }
+    const result = await updateEmbeddedUserFields(Event, found.homeEventId, userId, { $set, $unset });
+    if (!result || (result.matchedCount === 0 && result.n === 0)) {
+      return res.status(404).json({ message: 'User not found' });
     }
-    event.markModified('users');
 
-    await event.save();
-
-    // 簽到後用最新 doc 刷新 cache（唔 invalidate，避免名單又冷載 Atlas）
-    writeEventDocCache(event._id, event);
-
-    // 返回更新後的完整用戶資料（供簽到與修改個人資料共用）
-    const userObject = enrichUserForCheckInList(userToPlain(user));
-    userObject._sourceEventId = found.sourceEventId;
+    const userObject = enrichUserForCheckInList(user);
+    userObject._sourceEventId = found.homeEventId;
     userObject._sourceEventName = found.sourceEventName;
     return res.json(userObject);
   } catch (err) {

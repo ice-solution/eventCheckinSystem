@@ -128,6 +128,46 @@ async function getEventLean(Event, eventId) {
     return doc;
 }
 
+/** 喺 cache 入面 patch 單一 user（簽到 $set 後唔使再拉 Atlas） */
+function patchCachedUser(eventId, userId, fields, unsetKeys) {
+    const doc = peekEventLean(eventId);
+    if (!doc || !Array.isArray(doc.users)) return false;
+    const uid = String(userId);
+    const user = doc.users.find((u) => u && String(u._id) === uid);
+    if (!user) return false;
+    if (fields && typeof fields === 'object') {
+        Object.assign(user, fields);
+    }
+    for (const key of unsetKeys || []) {
+        delete user[key];
+    }
+    writeCache(eventId, doc);
+    return true;
+}
+
+function patchCachedStationCheckInPush(eventId, record) {
+    const doc = peekEventLean(eventId);
+    if (!doc) return false;
+    if (!Array.isArray(doc.stationCheckIns)) doc.stationCheckIns = [];
+    doc.stationCheckIns.push(record);
+    writeCache(eventId, doc);
+    return true;
+}
+
+function patchCachedStationCheckInPull(eventId, stationId, userId) {
+    const doc = peekEventLean(eventId);
+    if (!doc || !Array.isArray(doc.stationCheckIns)) return false;
+    const sid = String(stationId);
+    const uid = String(userId);
+    const before = doc.stationCheckIns.length;
+    doc.stationCheckIns = doc.stationCheckIns.filter(
+        (r) => !(String(r.stationId) === sid && String(r.userId) === uid)
+    );
+    if (doc.stationCheckIns.length === before) return false;
+    writeCache(eventId, doc);
+    return true;
+}
+
 module.exports = {
     enabled,
     getEventLean,
@@ -135,6 +175,9 @@ module.exports = {
     invalidate,
     invalidateMany,
     writeCache,
+    patchCachedUser,
+    patchCachedStationCheckInPush,
+    patchCachedStationCheckInPull,
     CACHE_DIR,
     ttlMs
 };

@@ -1,7 +1,16 @@
 const Event = require('../model/Event');
 const mongoose = require('mongoose');
-const { findUserAcrossLinkedEvents } = require('../utils/linkedCheckIn');
-const { writeCache: writeEventDocCache } = require('../utils/eventDocCache');
+const {
+    findUserAcrossLinkedEvents,
+    locateUserAcrossLinkedEvents,
+    updateEmbeddedUserFields,
+    toObjectId
+} = require('../utils/linkedCheckIn');
+const {
+    getEventLean,
+    patchCachedStationCheckInPush,
+    patchCachedStationCheckInPull
+} = require('../utils/eventDocCache');
 
 function operatorName(req) {
     if (req.session && req.session.user && req.session.user.username) {
@@ -14,16 +23,24 @@ function operatorName(req) {
 }
 
 function findStation(event, stationId) {
-    if (!event.checkInStations) return null;
-    return event.checkInStations.id(stationId);
+    if (!event || !event.checkInStations) return null;
+    if (typeof event.checkInStations.id === 'function') {
+        return event.checkInStations.id(stationId);
+    }
+    const sid = String(stationId);
+    return event.checkInStations.find((s) => s && String(s._id) === sid) || null;
 }
 
 function findUser(event, userId) {
-    if (!event.users) return null;
-    return event.users.id(userId);
+    if (!event || !event.users) return null;
+    if (typeof event.users.id === 'function') {
+        return event.users.id(userId);
+    }
+    const uid = String(userId);
+    return event.users.find((u) => u && String(u._id) === uid) || null;
 }
 
-/** 本活動或 linked event 搵 user；回傳 { homeEvent, user } */
+/** 本活動或 linked event 搵 user；回傳 { homeEvent, user }（可能係 mongoose 或 lean） */
 async function resolveStationUser(rootEvent, userId) {
     const local = findUser(rootEvent, userId);
     if (local) {
@@ -32,6 +49,11 @@ async function resolveStationUser(rootEvent, userId) {
     const found = await findUserAcrossLinkedEvents(Event, rootEvent._id, userId);
     if (!found) return null;
     return { homeEvent: found.event, user: found.user };
+}
+
+/** lean／cache 版（簽到 hotfix 用） */
+async function resolveStationUserLean(rootEventId, userId) {
+    return locateUserAcrossLinkedEvents(Event, rootEventId, userId);
 }
 
 function alreadyCheckedIn(event, stationId, userId) {
@@ -367,10 +389,17 @@ exports.deleteStation = async (req, res) => {
 
 /**
  * 共用：執行分站簽到
- * 規則：同一站同一人只能一次；若站點有 Section List，用戶必須在名單內。
- * 若用戶尚未進場，會一併寫入 isCheckIn / checkInAt（不影響已進場者的原 checkInAt）。
+ * Hotfix：cache 讀 + $set / $push，唔 load／save 成份 Event。
  */
-async function performStationCheckIn(event, stationId, userId, checkedInBy) {
+async function performStationCheckIn(eventOrLean, stationId, userId, checkedInBy) {
+    const rootEventId = eventOrLean && eventOrLean._id ? String(eventOrLean._id) : null;
+    const event = eventOrLean && eventOrLean.users
+        ? eventOrLean
+        : await getEventLean(Event, rootEventId);
+    if (!event) {
+        return { status: 404, body: { message: 'Event not found' } };
+    }
+
     const station = findStation(event, stationId);
     if (!station) {
         return { status: 404, body: { message: 'Station not found' } };
@@ -379,12 +408,12 @@ async function performStationCheckIn(event, stationId, userId, checkedInBy) {
         return { status: 400, body: { message: 'Station is disabled' } };
     }
 
-    // 支援 linked event：VIP 人喺 linked，主場開分站都簽到到
-    const resolved = await resolveStationUser(event, userId);
-    if (!resolved) {
+    const located = await resolveStationUserLean(event._id, userId);
+    if (!located) {
         return { status: 404, body: { message: 'User not found' } };
     }
-    const { homeEvent, user } = resolved;
+    const user = located.user;
+    const homeEventId = located.homeEventId;
 
     if (!isUserInStationList(station, userId)) {
         return {
@@ -414,44 +443,34 @@ async function performStationCheckIn(event, stationId, userId, checkedInBy) {
     const now = new Date();
     let entryCheckInApplied = false;
     if (!user.isCheckIn) {
+        entryCheckInApplied = true;
+        await updateEmbeddedUserFields(Event, homeEventId, userId, {
+            $set: { isCheckIn: true, checkInAt: now, modified_at: now }
+        });
         user.isCheckIn = true;
         user.checkInAt = now;
-        entryCheckInApplied = true;
-        homeEvent.markModified('users');
-        // user 住 linked event 時要先存 home；分站記錄寫喺 root event
-        if (String(homeEvent._id) !== String(event._id)) {
-            await homeEvent.save();
-        }
     }
 
     const record = {
-        stationId: station._id,
-        userId: user._id,
+        _id: new mongoose.Types.ObjectId(),
+        stationId: toObjectId(station._id) || station._id,
+        userId: toObjectId(user._id) || user._id,
         userName: user.name || '',
         userEmail: user.email || '',
         checkedInAt: now,
         checkedInBy: checkedInBy || '',
     };
-    event.stationCheckIns = event.stationCheckIns || [];
-    event.stationCheckIns.push(record);
-    event.markModified('stationCheckIns');
-    if (entryCheckInApplied && String(homeEvent._id) === String(event._id)) {
-        event.markModified('users');
-    }
-    await event.save();
-    // 刷新 cache（唔清），簽到狀態即時正確、名單唔使重新拉 Atlas
-    writeEventDocCache(event._id, event);
-    if (String(homeEvent._id) !== String(event._id)) {
-        writeEventDocCache(homeEvent._id, homeEvent);
-    }
 
-    const saved = event.stationCheckIns[event.stationCheckIns.length - 1];
+    const rootOid = toObjectId(event._id);
+    await Event.updateOne({ _id: rootOid }, { $push: { stationCheckIns: record } });
+    patchCachedStationCheckInPush(event._id, record);
+
     return {
         status: 200,
         body: {
             message: 'Station check-in successful',
             station: { _id: station._id, name: station.name },
-            record: saved,
+            record,
             entryCheckInApplied,
             user: {
                 _id: user._id,
@@ -475,7 +494,7 @@ exports.checkInToStation = async (req, res) => {
         if (!mongoose.Types.ObjectId.isValid(userId)) {
             return res.status(400).json({ message: 'Invalid userId' });
         }
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
 
         const result = await performStationCheckIn(event, stationId, userId, operatorName(req));
@@ -488,7 +507,7 @@ exports.checkInToStation = async (req, res) => {
 
 /**
  * 取消分站簽到（誤點可還原）
- * Body 可傳 userId，或用 URL :userId
+ * Hotfix：$pull，唔 save 成份 Event
  */
 exports.uncheckStationCheckIn = async (req, res) => {
     const { eventId, stationId } = req.params;
@@ -501,29 +520,35 @@ exports.uncheckStationCheckIn = async (req, res) => {
             return res.status(400).json({ message: 'Invalid userId' });
         }
 
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
 
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
 
-        const before = (event.stationCheckIns || []).length;
-        event.stationCheckIns = (event.stationCheckIns || []).filter(
-            (r) => !(String(r.stationId) === String(stationId) && String(r.userId) === String(userId))
-        );
-
-        if (event.stationCheckIns.length === before) {
+        if (!alreadyCheckedIn(event, stationId, userId)) {
             return res.status(404).json({
                 message: 'Station check-in record not found',
                 code: 'NOT_CHECKED_IN',
             });
         }
 
-        event.markModified('stationCheckIns');
-        await event.save();
+        const rootOid = toObjectId(eventId);
+        const sid = toObjectId(stationId) || stationId;
+        const uid = toObjectId(userId) || userId;
+        await Event.updateOne(
+            { _id: rootOid },
+            { $pull: { stationCheckIns: { stationId: sid, userId: uid } } }
+        );
+        // 兼容 stationId/userId 存成 string 嘅舊 record
+        await Event.updateOne(
+            { _id: rootOid },
+            { $pull: { stationCheckIns: { stationId: String(stationId), userId: String(userId) } } }
+        );
+        patchCachedStationCheckInPull(eventId, stationId, userId);
 
-        const resolved = await resolveStationUser(event, userId);
-        const user = resolved ? resolved.user : null;
+        const located = await resolveStationUserLean(eventId, userId);
+        const user = located ? located.user : null;
         return res.json({
             message: 'Station check-in removed',
             station: { _id: station._id, name: station.name },
