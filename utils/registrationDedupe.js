@@ -10,6 +10,9 @@
  * 跨 process 仍靠 findRecentDuplicateUser（重讀 DB）擋，極短 race 仍可能漏。
  */
 
+const EventUser = require('../model/EventUser');
+const { usesUserCollection } = require('./eventUsers');
+
 const locks = new Map();
 
 const DEFAULT_WINDOW_MS = 120000; // 2 分鐘
@@ -78,16 +81,16 @@ function userMatchesFingerprint(user, userData = {}) {
 }
 
 /**
- * 喺 event.users 搵近 windowMs 內嘅重複報名
- * @returns {object|null} existing user subdoc
+ * 由新到舊掃 users，搵近 windowMs 內指紋相同嘅報名。
+ * @returns {object|null}
  */
-function findRecentDuplicateUser(event, userData, windowMs = DEFAULT_WINDOW_MS) {
-    if (!event || !Array.isArray(event.users) || !event.users.length) return null;
+function scanRecentUsers(users, userData, windowMs) {
+    if (!users || !users.length) return null;
     const now = Date.now();
     const email = norm(userData && userData.email);
 
-    for (let i = event.users.length - 1; i >= 0; i -= 1) {
-        const u = event.users[i];
+    for (let i = users.length - 1; i >= 0; i -= 1) {
+        const u = users[i];
         if (!u) continue;
         const created = u.create_at ? new Date(u.create_at).getTime() : 0;
         if (!created || Number.isNaN(created)) continue;
@@ -97,6 +100,55 @@ function findRecentDuplicateUser(event, userData, windowMs = DEFAULT_WINDOW_MS) 
             continue;
         }
         if (userMatchesFingerprint(u, userData)) return u;
+    }
+    return null;
+}
+
+/**
+ * dual/collection：直接查 EventUser（唔靠 event.users，collection 模式可能係空）。
+ * @returns {Promise<object|null>}
+ */
+async function findRecentDuplicateInEventUser(event, userData, windowMs) {
+    const eid = event && (event._id || event.id);
+    if (!eid) return null;
+    const since = new Date(Date.now() - windowMs);
+    const users = await EventUser.find({
+        eventId: eid,
+        listType: 'rsvp',
+        create_at: { $gte: since }
+    }).sort({ create_at: 1 }).lean();
+    return scanRecentUsers(users, userData, windowMs);
+}
+
+async function findRecentDuplicateInEmbedded(event, userData, windowMs) {
+    const eid = event && (event._id || event.id);
+    if (!eid) return null;
+    const Event = require('../model/Event');
+    const full = await Event.findById(eid).select('users').lean();
+    return scanRecentUsers((full && full.users) || [], userData, windowMs);
+}
+
+/**
+ * 搵近 windowMs 內嘅重複報名。
+ * - users[]：同步掃描（caller 已用 getRsvpUsers／EventUser 載入時）
+ * - event 且 dual/collection：回傳 Promise，查 EventUser（必須 await）
+ * - event 且 embedded、已有 .users：同步掃描
+ * - event 且 embedded、未載 users：回傳 Promise，只 select users
+ * @returns {object|null|Promise<object|null>}
+ */
+function findRecentDuplicateUser(eventOrUsers, userData, windowMs = DEFAULT_WINDOW_MS) {
+    if (Array.isArray(eventOrUsers)) {
+        return scanRecentUsers(eventOrUsers, userData, windowMs);
+    }
+    if (!eventOrUsers) return null;
+    if (usesUserCollection(eventOrUsers)) {
+        return findRecentDuplicateInEventUser(eventOrUsers, userData, windowMs);
+    }
+    if (Array.isArray(eventOrUsers.users)) {
+        return scanRecentUsers(eventOrUsers.users, userData, windowMs);
+    }
+    if (eventOrUsers._id || eventOrUsers.id) {
+        return findRecentDuplicateInEmbedded(eventOrUsers, userData, windowMs);
     }
     return null;
 }

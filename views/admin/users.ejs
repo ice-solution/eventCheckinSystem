@@ -352,22 +352,25 @@
             padding: 0 !important;
             box-sizing: border-box;
         }
-        /* 單一 table 橫向捲動（不用 scrollX，title/value 永遠同一張表對齊） */
+        /* 單一 table 橫＋直向捲動；thead sticky（唔用 DataTables scrollX，保持欄位對齊） */
         .users-table-xscroll {
             width: 100%;
             max-width: 100%;
-            overflow-x: auto;
-            overflow-y: visible;
+            max-height: calc(100vh - 260px);
+            overflow: auto;
             border: 1px solid var(--border-color, #e4e9f0);
             border-radius: 8px;
             scrollbar-width: thin;
             scrollbar-color: transparent transparent;
+            position: relative;
+            background: #fff;
         }
         .users-table-xscroll:hover {
             scrollbar-color: rgba(0, 0, 0, 0.28) transparent;
         }
         .users-table-xscroll::-webkit-scrollbar {
             height: 8px;
+            width: 8px;
         }
         .users-table-xscroll::-webkit-scrollbar-thumb {
             background: rgba(0, 0, 0, 0.18);
@@ -381,7 +384,8 @@
             width: max-content !important;
             min-width: 100%;
             margin: 0 !important;
-            border-collapse: collapse;
+            border-collapse: separate;
+            border-spacing: 0;
         }
         #usersTable_wrapper #usersTable thead th,
         #usersTable_wrapper #usersTable tbody td {
@@ -390,12 +394,13 @@
             vertical-align: middle;
             padding: 10px 14px !important;
             font-size: 13px;
-            border-bottom: 1px solid #eef1f5;
+            border: 1px solid #d7dde6;
             text-align: left;
         }
         #usersTable_wrapper #usersTable thead th:first-child,
         #usersTable_wrapper #usersTable tbody td:first-child {
             width: 42px;
+            min-width: 42px;
             text-align: center !important;
             vertical-align: middle !important;
             padding: 0 !important;
@@ -411,22 +416,69 @@
             margin: 0;
             line-height: 1;
         }
+        /* 成行 header 垂直 scroll 時 freeze（唔好用 position:relative 蓋過 sticky） */
         #usersTable_wrapper #usersTable thead th {
             font-weight: 600;
             color: #334155;
-            border-bottom: 1px solid #e4e9f0;
-            background: #f8fafc;
+            background: #f8fafc !important;
+            position: sticky;
+            top: 0;
+            z-index: 4;
+            box-shadow: inset 0 -1px 0 #d7dde6;
         }
-        #usersTable_wrapper #usersTable thead th:nth-last-child(1),
-        #usersTable_wrapper #usersTable tbody td:nth-last-child(1) {
+        /* 左：勾選 + Actions */
+        #usersTable_wrapper #usersTable thead th:nth-child(1),
+        #usersTable_wrapper #usersTable tbody td:nth-child(1) {
+            position: sticky;
+            left: 0;
+            z-index: 5;
+        }
+        #usersTable_wrapper #usersTable thead th:nth-child(2),
+        #usersTable_wrapper #usersTable tbody td:nth-child(2) {
+            position: sticky;
+            left: 42px;
+            z-index: 5;
+            box-shadow: 2px 0 4px rgba(15, 23, 42, 0.06);
+        }
+        #usersTable_wrapper #usersTable thead th:nth-child(1),
+        #usersTable_wrapper #usersTable thead th:nth-child(2) {
+            top: 0;
+            z-index: 7;
+            background: #f8fafc !important;
+        }
+        /* 右：Check-in freeze */
+        #usersTable_wrapper #usersTable thead th.col-freeze-checkin,
+        #usersTable_wrapper #usersTable tbody td.col-freeze-checkin {
+            position: sticky;
+            right: 0;
+            z-index: 5;
             text-align: center !important;
+            box-shadow: -2px 0 4px rgba(15, 23, 42, 0.06);
+            background-clip: padding-box;
+        }
+        #usersTable_wrapper #usersTable thead th.col-freeze-checkin {
+            top: 0;
+            z-index: 7;
+            background: #f8fafc !important;
+        }
+        #usersTable_wrapper #usersTable tbody tr.checkin-true td:nth-child(1),
+        #usersTable_wrapper #usersTable tbody tr.checkin-true td:nth-child(2),
+        #usersTable_wrapper #usersTable tbody tr.checkin-true td.col-freeze-checkin {
+            background-color: #E9F0FE !important;
+            z-index: 3;
+        }
+        #usersTable_wrapper #usersTable tbody tr.checkin-false td:nth-child(1),
+        #usersTable_wrapper #usersTable tbody tr.checkin-false td:nth-child(2),
+        #usersTable_wrapper #usersTable tbody tr.checkin-false td.col-freeze-checkin {
+            background-color: #F7F7F7 !important;
+            z-index: 3;
         }
         #usersTable_wrapper #usersTable thead th.sorting,
         #usersTable_wrapper #usersTable thead th.sorting_asc,
         #usersTable_wrapper #usersTable thead th.sorting_desc {
             background-image: none !important;
             padding: 10px 14px !important;
-            position: relative;
+            /* 必須保持 sticky；唔好改成 relative，否則 header freeze 會失效 */
         }
         #usersTable_wrapper #usersTable thead th.sorting::before,
         #usersTable_wrapper #usersTable thead th.sorting_asc::before,
@@ -574,47 +626,89 @@
         .column-toggle-gear-btn:active {
             transform: scale(0.95);
         }
+        .column-toggle-wrap {
+            position: relative;
+            flex-shrink: 0;
+        }
         .column-toggle-panel {
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            width: 90%;
-            max-width: 500px;
+            position: absolute;
+            top: calc(100% + 6px);
+            right: 0;
+            width: min(420px, calc(100vw - 48px));
             background: white;
             border: 1px solid var(--border-color, #e4e9f0);
-            border-radius: 8px;
-            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-            z-index: 9999;
+            border-radius: 10px;
+            box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+            z-index: 12000;
             overflow: hidden;
+            display: none;
+            flex-direction: column;
+        }
+        .column-toggle-panel.is-open {
+            display: flex;
         }
         .column-toggle-header {
-            padding: 16px;
+            padding: 12px 14px;
             border-bottom: 1px solid var(--border-color, #e4e9f0);
             background: var(--body-bg, #f0f4f8);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
         }
         .column-toggle-header h6 {
             margin: 0;
-            font-size: 16px;
+            font-size: 14px;
             font-weight: 600;
             color: var(--text-color, #333);
         }
+        .column-toggle-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            padding: 10px 14px 0;
+        }
+        .column-toggle-actions .btn {
+            font-size: 12px;
+            padding: 3px 8px;
+        }
         .column-toggle-content {
-            padding: 16px;
-            max-height: 500px;
+            padding: 10px 14px 14px;
+            max-height: min(420px, 55vh);
             overflow-y: auto;
         }
         .column-toggle-list {
             display: flex;
-            flex-wrap: wrap;
-            gap: 8px 14px;
+            flex-direction: column;
+            gap: 4px;
         }
         .column-toggle-item {
-            display: inline-flex;
+            display: flex;
             align-items: center;
             font-size: 13px;
-            gap: 6px;
+            gap: 8px;
+            padding: 6px 8px;
+            border-radius: 6px;
+            cursor: pointer;
+            margin: 0;
+        }
+        .column-toggle-item:hover {
+            background: #f1f5f9;
+        }
+        .column-toggle-item input[type="checkbox"] {
+            margin: 0;
+            flex-shrink: 0;
+        }
+        .column-toggle-item span {
+            overflow: hidden;
+            text-overflow: ellipsis;
             white-space: nowrap;
+        }
+        .column-toggle-gear-btn.is-active,
+        #columnToggleBtn.is-active {
+            background: #e8f7f6;
+            border-color: #4DD0CA;
+            color: #0f766e;
         }
         /* Horizontal scrollable button toolbar */
         .btn-scroll-row {
@@ -1601,18 +1695,8 @@
                                     </div>
                                 </div>
                             </div>
-                            <div id="columnTogglePanel" class="column-toggle-panel" style="display: none;">
-                                <div class="column-toggle-header">
-                                    <h6 class="mb-3"><%= t('users.columnVisibilitySetting') %></h6>
-                                </div>
-                                <div id="columnToggleContent" class="column-toggle-content">
-                                    <p class="mb-2 small text-muted"><%= t('users.columnToggleHint') %></p>
-                                    <div id="columnToggleList" class="column-toggle-list"></div>
-                                </div>
-                            </div>
-
                             <div class="users-table-area">
-                            <!-- Global search（即時）+ 進階搜尋按鈕 -->
+                            <!-- Global search（即時）+ 進階搜尋 + 欄位顯示 -->
                             <div class="table-search-btn-container">
                                 <div class="global-search-wrap">
                                     <i class="fa fa-search" aria-hidden="true"></i>
@@ -1624,6 +1708,28 @@
                                 <button id="filterBtn" class="btn btn-secondary btn-sm" type="button">
                                     <i class="fa fa-filter"></i> <%= t('users.searchBtn') %>
                                 </button>
+                                <div class="column-toggle-wrap">
+                                    <button id="columnToggleBtnTable" class="btn btn-outline-secondary btn-sm" type="button" title="<%= t('users.columnVisibility') %>">
+                                        <i class="fa fa-check-square-o"></i> <%= t('users.columnVisibility') %>
+                                    </button>
+                                    <div id="columnTogglePanel" class="column-toggle-panel" aria-hidden="true">
+                                        <div class="column-toggle-header">
+                                            <h6><%= t('users.columnVisibilitySetting') %></h6>
+                                            <button type="button" class="close column-toggle-close" aria-label="Close" style="font-size:18px;line-height:1;">
+                                                <span aria-hidden="true">&times;</span>
+                                            </button>
+                                        </div>
+                                        <div class="column-toggle-actions">
+                                            <button type="button" class="btn btn-sm btn-outline-primary" id="columnShowAllBtn"><%= t('users.columnShowAll') %></button>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary" id="columnHideOptionalBtn"><%= t('users.columnHideOptional') %></button>
+                                            <button type="button" class="btn btn-sm btn-outline-dark" id="columnResetBtn"><%= t('users.columnReset') %></button>
+                                        </div>
+                                        <div id="columnToggleContent" class="column-toggle-content">
+                                            <p class="mb-2 small text-muted"><%= t('users.columnToggleHint') %></p>
+                                            <div id="columnToggleList" class="column-toggle-list"></div>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
 
                             <table id="usersTable" class="display nowrap">
@@ -1678,8 +1784,8 @@
                                             %>
                                             <th data-field-name="thankYouYesNo"><%= ynqColLabel %></th>
                                         <% } %>
-                                        <th><%= t('users.colCreatedAt') %></th>
-                                        <th><%= t('users.colCheckedIn') %></th>
+                                        <th data-field-name="__createdAt"><%= t('users.colCreatedAt') %></th>
+                                        <th data-field-name="__checkedIn" class="col-freeze-checkin"><%= t('users.colCheckedIn') %></th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -1804,7 +1910,7 @@
                                                     -
                                                 <% } %>
                                             </td>
-                                            <td data-order="<%= user.isCheckIn ? 1 : 0 %>">
+                                            <td class="col-freeze-checkin" data-order="<%= user.isCheckIn ? 1 : 0 %>">
                                                 <input type="checkbox" class="checkin-toggle" data-_id="<%= user._id %>" <%= user.isCheckIn ? 'checked' : '' %> />
                                             </td>
                                         </tr>
@@ -1980,6 +2086,10 @@ const _US = {
             overlay.style.pointerEvents = 'none';
         }
 
+        // 賓客名單已 SSR 喺 HTML；overlay 唔係等 AJAX。
+        // 唔好等 window.load／DataTables（千人表會卡住好耐），一入 ready 就揭開。
+        hidePageLoadingOverlay();
+
         function showDownloadReportModal() {
             hidePageLoadingOverlay();
             const $modal = $('#downloadReportModal').appendTo('body');
@@ -2038,6 +2148,7 @@ const _US = {
         // Check if DataTables is loaded
         if (typeof $.fn.DataTable === 'undefined') {
             console.error('DataTables is not loaded!');
+            hidePageLoadingOverlay();
             alert('DataTables plugin is not loaded. Please refresh the page.');
             return;
         }
@@ -2124,8 +2235,10 @@ const _US = {
                     $('#usersTable').wrap('<div class="users-table-xscroll"></div>');
                 }
                 fixPaginationArrows();
+                hidePageLoadingOverlay();
             },
             drawCallback: function() {
+                const api = this.api();
                 // Restore checkbox states after table redraw
                 $('.user-select').each(function() {
                     const userId = $(this).data('_id');
@@ -2139,6 +2252,12 @@ const _US = {
                 updateBatchSendSmsButton();
                 // Restore arrow icons after each draw
                 fixPaginationArrows();
+                // 確保 Check-in 欄保持右 freeze class
+                const checkInIdx = api.columns().indexes().length - 1;
+                if (checkInIdx >= 0) {
+                    $(api.column(checkInIdx).header()).addClass('col-freeze-checkin');
+                    $(api.column(checkInIdx).nodes()).addClass('col-freeze-checkin');
+                }
             }
         });
 
@@ -2157,14 +2276,83 @@ const _US = {
                 });
         }
 
-        // 欄位顯示切換（暫時生效，重新整理後回復）
+        // 欄位顯示切換（localStorage 記住；可一鍵只留必要欄）
+        const columnPrefKey = 'usersTableCols:<%= event._id %>';
+        const essentialFieldNames = {
+            email: true,
+            name: true,
+            chinesesurname: true,
+            chinesegivenname: true,
+            englishsurname: true,
+            englishgivenname: true,
+            company: true,
+            phone: true
+        };
+
+        function isProtectedColumn(idx) {
+            return idx === 0 || idx === 1; // 勾選、Actions
+        }
+
+        function isEssentialColumn($th, idx) {
+            if (isProtectedColumn(idx)) return true;
+            const field = String($th.attr('data-field-name') || '').trim().toLowerCase();
+            if (field && essentialFieldNames[field]) return true;
+            // Created At / Checked-in 係最後兩欄，保留
+            const total = $('#usersTable thead th').length;
+            return idx === total - 1 || idx === total - 2;
+        }
+
+        function columnKeyForTh($th, idx) {
+            return String($th.attr('data-field-name') || '').trim() || ('idx:' + idx);
+        }
+
+        function saveColumnPrefs() {
+            const prefs = {};
+            $('#usersTable thead th').each(function(idx) {
+                if (isProtectedColumn(idx)) return;
+                prefs[columnKeyForTh($(this), idx)] = !!table.column(idx).visible();
+            });
+            try {
+                localStorage.setItem(columnPrefKey, JSON.stringify(prefs));
+            } catch (e) {
+                console.warn('Unable to save column prefs', e);
+            }
+        }
+
+        function loadColumnPrefs() {
+            try {
+                const raw = localStorage.getItem(columnPrefKey);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                return parsed && typeof parsed === 'object' ? parsed : null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function applyColumnPrefs(prefs) {
+            if (!prefs || typeof prefs !== 'object') return false;
+            let changed = false;
+            $('#usersTable thead th').each(function(idx) {
+                if (isProtectedColumn(idx)) return;
+                const key = columnKeyForTh($(this), idx);
+                if (!Object.prototype.hasOwnProperty.call(prefs, key)) return;
+                const want = !!prefs[key];
+                if (table.column(idx).visible() !== want) {
+                    table.column(idx).visible(want, false);
+                    changed = true;
+                }
+            });
+            if (changed) table.columns.adjust().draw(false);
+            return changed;
+        }
+
         function initColumnToggles() {
             const $list = $('#columnToggleList');
             $list.empty();
             $('#usersTable thead th').each(function(idx) {
+                if (isProtectedColumn(idx)) return;
                 const headerText = ($(this).text() || '').trim() || ('Column ' + (idx + 1));
-                const isProtected = idx === 0 || idx === 1; // 勾選欄、Actions 欄不提供隱藏
-                if (isProtected) return;
                 const checked = table.column(idx).visible();
                 const safeLabel = $('<div>').text(headerText).html();
                 const itemHtml =
@@ -2176,35 +2364,88 @@ const _US = {
             });
         }
 
+        function setColumnToggleOpen(open) {
+            const $panel = $('#columnTogglePanel');
+            const $btns = $('#columnToggleBtn, #columnToggleBtnTable');
+            if (open) {
+                $panel.addClass('is-open').attr('aria-hidden', 'false');
+                $btns.addClass('is-active');
+                initColumnToggles();
+            } else {
+                $panel.removeClass('is-open').attr('aria-hidden', 'true');
+                $btns.removeClass('is-active');
+            }
+        }
+
+        function toggleColumnPanel(e) {
+            if (e) e.stopPropagation();
+            setColumnToggleOpen(!$('#columnTogglePanel').hasClass('is-open'));
+        }
+
         $(document).on('change', '.column-toggle-checkbox', function() {
             const colIndex = parseInt($(this).attr('data-col-index'), 10);
             const shouldShow = $(this).is(':checked');
             if (!Number.isNaN(colIndex)) {
                 table.column(colIndex).visible(shouldShow, false);
                 table.columns.adjust().draw(false);
+                saveColumnPrefs();
             }
         });
 
-        // Column toggle gear button - show modal panel
-        $('#columnToggleBtn').off('click').on('click', function(e) {
+        $('#columnShowAllBtn').off('click').on('click', function(e) {
             e.stopPropagation();
-            const $panel = $('#columnTogglePanel');
-            if ($panel.css('display') === 'none') {
-                $panel.css('display', 'flex').css('flex-direction', 'column');
-            } else {
-                $panel.css('display', 'none');
-            }
+            $('#usersTable thead th').each(function(idx) {
+                if (isProtectedColumn(idx)) return;
+                table.column(idx).visible(true, false);
+            });
+            table.columns.adjust().draw(false);
+            saveColumnPrefs();
+            initColumnToggles();
         });
 
-        // Close panel when clicking outside
+        $('#columnHideOptionalBtn').off('click').on('click', function(e) {
+            e.stopPropagation();
+            $('#usersTable thead th').each(function(idx) {
+                if (isProtectedColumn(idx)) return;
+                const keep = isEssentialColumn($(this), idx);
+                table.column(idx).visible(keep, false);
+            });
+            table.columns.adjust().draw(false);
+            saveColumnPrefs();
+            initColumnToggles();
+        });
+
+        $('#columnResetBtn').off('click').on('click', function(e) {
+            e.stopPropagation();
+            try { localStorage.removeItem(columnPrefKey); } catch (err) {}
+            $('#usersTable thead th').each(function(idx) {
+                table.column(idx).visible(true, false);
+            });
+            table.columns.adjust().draw(false);
+            initColumnToggles();
+        });
+
+        $('#columnToggleBtn, #columnToggleBtnTable').off('click').on('click', toggleColumnPanel);
+        $(document).off('click.columnToggleClose').on('click.columnToggleClose', '.column-toggle-close', function(e) {
+            e.stopPropagation();
+            setColumnToggleOpen(false);
+        });
+
         $(document).off('click.columnToggle').on('click.columnToggle', function(e) {
             const $panel = $('#columnTogglePanel');
-            const $btn = $('#columnToggleBtn');
-            if (!$panel.is(e.target) && !$panel.has(e.target).length && !$btn.is(e.target) && !$btn.has(e.target).length) {
-                $panel.css('display', 'none');
+            if (!$panel.hasClass('is-open')) return;
+            const $wrap = $('.column-toggle-wrap');
+            const $gear = $('#columnToggleBtn');
+            if (!$panel.is(e.target) && !$panel.has(e.target).length
+                && !$wrap.is(e.target) && !$wrap.has(e.target).length
+                && !$gear.is(e.target) && !$gear.has(e.target).length) {
+                setColumnToggleOpen(false);
             }
         });
 
+        applyColumnPrefs(loadColumnPrefs());
+        // 首次套用後再寫一次，確保 key 穩定（含 __createdAt / __checkedIn）
+        saveColumnPrefs();
         initColumnToggles();
 
         // --- 進階搜尋：多條件 AND（例如 姓名=John doe 且 公司=government）---
@@ -3621,7 +3862,7 @@ const _US = {
                         hour12: false
                     });
                     cells.push('<td data-order="' + timestamp + '">' + escCell(formattedDate) + '</td>');
-                    cells.push('<td data-order="0"><input type="checkbox" class="checkin-toggle" data-_id="' + response._id + '" /></td>');
+                    cells.push('<td class="col-freeze-checkin" data-order="0"><input type="checkbox" class="checkin-toggle" data-_id="' + response._id + '" /></td>');
 
                     const rowEl = document.createElement('tr');
                     rowEl.className = 'checkin-false';

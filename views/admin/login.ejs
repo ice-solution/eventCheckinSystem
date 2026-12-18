@@ -81,19 +81,23 @@
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
     <script>
         const _loginFailedMsg = '<%= t("login.loginFailed") %>';
+        const _loginNext = <%- JSON.stringify(typeof next !== 'undefined' && next ? next : '') %>;
         $(document).ready(function() {
             $('#loginForm').on('submit', function(e) {
                 e.preventDefault();
                 const username = $('#username').val();
                 const password = $('#password').val();
+                const payload = { username, password };
+                if (_loginNext) payload.next = _loginNext;
 
                 $.ajax({
                     url: '/login',
                     type: 'POST',
                     contentType: 'application/json',
-                    data: JSON.stringify({ username, password }),
+                    data: JSON.stringify(payload),
                     success: function(response) {
-                        window.location.href = '/'; // Redirect to home after login
+                        const dest = (response && response.redirect) || _loginNext || '/events/list';
+                        window.location.href = dest;
                     },
                     error: function(xhr) {
                         const alertHtml = `

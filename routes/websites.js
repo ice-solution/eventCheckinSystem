@@ -58,9 +58,10 @@ router.get('/:event_id/users/:userId', requireWebApiKey, async (req, res) => {
         return res.status(400).json({ message: 'Invalid event_id or userId' });
     }
     try {
-        const event = await Event.findById(event_id).select({ users: 1 });
+        const { findRsvpUserInEvent, loadEventMeta } = require('../utils/eventUsers');
+        const event = await loadEventMeta(Event, event_id);
         if (!event) return res.status(404).json({ message: 'Event not found' });
-        const user = event.users && event.users.id ? event.users.id(userId) : null;
+        const user = await findRsvpUserInEvent(Event, event_id, userId, event);
         if (!user) return res.status(404).json({ message: 'User not found' });
         const userObject = user.toObject ? user.toObject({ minimize: false }) : user;
         return res.json(userObject);

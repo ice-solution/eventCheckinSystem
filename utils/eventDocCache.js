@@ -104,14 +104,27 @@ function readDiskIfFresh(eventId) {
 }
 
 /**
+ * 只取 Event meta（永遠唔拉 users／guestList）。
+ * 獎品／Badge／FormConfig／設定頁用呢個，唔好 Event.findById()。
+ */
+async function getEventMeta(Event, eventId, extraSelect) {
+    if (!eventId) return null;
+    let q = Event.findById(eventId).select('-users -guestList');
+    if (extraSelect) q = q.select(extraSelect);
+    return q.lean();
+}
+
+/**
  * 讀取 Event lean document（優先 memory → disk → MongoDB）
+ * dual/collection：Event 唔拉 users，改由 EventUser hydrate（快好多）。
  */
 async function getEventLean(Event, eventId) {
     if (!eventId) return null;
     const id = String(eventId);
+    const { loadEventLeanWithUsers } = require('./eventUsers');
 
     if (!enabled()) {
-        return Event.findById(id).lean();
+        return loadEventLeanWithUsers(Event, id);
     }
 
     const now = Date.now();
@@ -123,7 +136,7 @@ async function getEventLean(Event, eventId) {
     const fromDisk = readDiskIfFresh(id);
     if (fromDisk) return fromDisk;
 
-    const doc = await Event.findById(id).lean();
+    const doc = await loadEventLeanWithUsers(Event, id);
     if (doc) writeCache(id, doc);
     return doc;
 }
@@ -170,6 +183,7 @@ function patchCachedStationCheckInPull(eventId, stationId, userId) {
 
 module.exports = {
     enabled,
+    getEventMeta,
     getEventLean,
     peekEventLean,
     invalidate,

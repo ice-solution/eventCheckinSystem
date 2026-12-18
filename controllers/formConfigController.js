@@ -3,6 +3,7 @@ const Event = require('../model/Event');
 const { normalizePaymentTicketUi } = require('../utils/paymentTicket');
 const { normalizeRegisterSlug, validateRegisterSlug } = require('../utils/registerSlug');
 const { syncAgreementsOnConfig, cloneDefaultAgreement, cloneDefaultAgreementSection } = require('../utils/agreementFields');
+const { getEventMeta } = require('../utils/eventDocCache');
 
 async function applyRegisterSlugToFormConfig(formConfig, rawSlug, eventId) {
     if (rawSlug === undefined) {
@@ -703,8 +704,8 @@ exports.updateFormConfig = async (req, res) => {
         const { eventId } = req.params;
         const { sections, defaultLanguage, languageSwitcherEnabled, registerPageEnabled, registerClosedTitle, registerClosedTitleAllowBlank, registerClosedMessage, registerSlug, terms, agreement, agreements, agreementSections, thankYou, applicationCompletedPage, eventDisplayName, registerSubHeader, registerSubtitle, paymentTicketUi, customFormEnabled, customFormHtml } = req.body;
         
-        // 驗證事件是否存在
-        const event = await Event.findById(eventId);
+        // 驗證事件是否存在（唔拉 users）
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({
                 success: false,
@@ -925,7 +926,7 @@ exports.syncFieldsFromUserSample = async (req, res) => {
         const mode = (req.body && req.body.mode) === 'merge' ? 'merge' : 'replace';
         const body = req.body || {};
 
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ success: false, message: '找不到該事件' });
         }
@@ -980,8 +981,8 @@ exports.renderFormConfigPage = async (req, res) => {
     try {
         const { eventId } = req.params;
         
-        // 獲取事件信息
-        const event = await Event.findById(eventId);
+        // 獲取事件信息（唔拉 users）
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('找不到該事件');
         }

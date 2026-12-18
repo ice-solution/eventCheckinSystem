@@ -120,11 +120,31 @@ async function assertJwtEventAccess(req, res, event) {
     return true;
 }
 
+const { loginRedirectUrl, safeReturnTo } = require('../utils/jwtAuth');
+
+function wantsJsonResponse(req) {
+    const accept = String(req.get('Accept') || '');
+    const contentType = String(req.get('Content-Type') || '');
+    const xhr = String(req.get('X-Requested-With') || '').toLowerCase() === 'xmlhttprequest';
+    return xhr
+        || accept.includes('application/json')
+        || contentType.includes('application/json');
+}
+
+function redirectToLogin(req, res) {
+    const returnTo = safeReturnTo(req.originalUrl || req.url, '/events/list');
+    const loginUrl = loginRedirectUrl(returnTo);
+    if (wantsJsonResponse(req)) {
+        return res.status(401).json({ message: 'Unauthorized', redirect: loginUrl });
+    }
+    return res.redirect(loginUrl);
+}
+
 /** 檢查當前用戶是否有權存取該 event 的該功能（用於 /events/:eventId/* 等） */
 function requireEventPermission(req, res, next) {
     const user = req.session && req.session.user;
     if (!user) {
-        return res.redirect('/login');
+        return redirectToLogin(req, res);
     }
     if (user.role === 'admin') {
         return next();
@@ -151,7 +171,7 @@ function requireEventPermission(req, res, next) {
 /** 用於 /formConfig/:eventId：從 params 或 path 取得 eventId 並檢查權限 */
 function requireFormConfigPermission(req, res, next) {
     const user = req.session && req.session.user;
-    if (!user) return res.redirect('/login');
+    if (!user) return redirectToLogin(req, res);
     if (user.role === 'admin') return next();
     const eventId = req.params.eventId || (req.path && req.path.replace(/^\//, '').split('/')[0]);
     if (!eventId) return next();
@@ -166,7 +186,7 @@ function requireFormConfigPermission(req, res, next) {
 /** 用於 /prizes/:eventId/*：從 params 或 path 取得 eventId 並檢查權限 */
 function requirePrizesPermission(req, res, next) {
     const user = req.session && req.session.user;
-    if (!user) return res.redirect('/login');
+    if (!user) return redirectToLogin(req, res);
     if (user.role === 'admin') return next();
     const eventId = req.params.eventId || (req.path && req.path.replace(/^\//, '').split('/')[0]);
     if (!eventId) return next();
@@ -181,7 +201,7 @@ function requirePrizesPermission(req, res, next) {
 /** 用於 /votes/:eventId/admin */
 function requireVotesPermission(req, res, next) {
     const user = req.session && req.session.user;
-    if (!user) return res.redirect('/login');
+    if (!user) return redirectToLogin(req, res);
     if (user.role === 'admin') return next();
     const eventId = req.params.eventId;
     if (!eventId) return next();

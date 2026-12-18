@@ -128,17 +128,15 @@ exports.renderEmailTemplatePreview = async (req, res) => {
     let user = null
     let previewHint = ""
 
+    const { findRsvpUserInEvent, findRsvpUserByEmail, getRsvpUsers } = require("../utils/eventUsers")
+
     if (eventId) {
-      event = await Event.findById(eventId)
+      const { getEventMeta } = require("../utils/eventDocCache")
+      event = await getEventMeta(Event, eventId)
     }
 
     if (userId && event) {
-      if (event.users && event.users.id) {
-        user = event.users.id(userId)
-      }
-      if (!user && event.users) {
-        user = event.users.find((u) => String(u._id) === userId)
-      }
+      user = await findRsvpUserInEvent(Event, eventId, userId, event)
       if (!user) {
         previewHint = "找不到此 userId，顯示原始模板（含 {{}} 佔位符）"
       }
@@ -167,17 +165,21 @@ exports.renderEmailTemplatePreview = async (req, res) => {
     }
 
     if (!user && transaction && transaction.userEmail) {
-      if (event && event.users) {
-        user = event.users.find((u) => u.email && u.email === transaction.userEmail)
+      if (event) {
+        user = await findRsvpUserByEmail(Event, eventId, transaction.userEmail, event)
       }
       if (!user) {
         user = { name: transaction.userName || "Guest", email: transaction.userEmail }
       }
     }
 
-    if (!user && event && event.users && event.users.length && !needsTransaction) {
-      user = event.users.find((u) => u.email) || event.users[0]
-      if (!userId) previewHint = "未指定 userId，使用活動內第一位賓客作預覽範例"
+    if (!user && event && !needsTransaction) {
+      const previewUsers = await getRsvpUsers(Event, eventId, event)
+      const sample = (previewUsers || []).find((u) => u && u.email) || (previewUsers && previewUsers[0]) || null
+      if (sample) {
+        user = sample
+        if (!userId) previewHint = "未指定 userId，使用活動內第一位賓客作預覽範例"
+      }
     }
 
     if (user && event) {
@@ -528,8 +530,8 @@ exports.sendEmailById = async (req, res) => {
       let senderName = ''
       if (eventIdForSend) {
         try {
-          const Event = require('../model/Event')
-          const ev = await Event.findById(eventIdForSend).select('emailSettings emailSenderName').lean()
+          const { getEventMeta } = require("../utils/eventDocCache")
+          const ev = await getEventMeta(Event, eventIdForSend)
           mailOpts = ses.mailOptionsFromEvent(ev) || mailOpts
           if (!mailOpts.eventId) mailOpts.eventId = eventIdForSend
           senderName = ev && ev.emailSenderName ? String(ev.emailSenderName).replace(/[\r\n"]/g, ' ').trim() : ''

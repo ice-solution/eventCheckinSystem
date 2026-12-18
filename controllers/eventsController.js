@@ -38,7 +38,26 @@ const {
     listUsersAcrossLinkedEvents,
     userToPlain
 } = require('../utils/linkedCheckIn');
-const { getEventLean, writeCache: writeEventDocCache } = require('../utils/eventDocCache');
+const {
+    getEventLean,
+    getEventMeta,
+    writeCache: writeEventDocCache,
+    invalidate: invalidateEventDocCache
+} = require('../utils/eventDocCache');
+const {
+    syncRsvpUserIfNeeded,
+    removeRsvpUsersIfNeeded,
+    syncRsvpUsersBulkIfNeeded,
+    addRsvpUser,
+    removeRsvpUsers,
+    getRsvpUsers,
+    findRsvpUserInEvent,
+    findRsvpUserByEmail,
+    findRsvpUserByPhone,
+    updateRsvpUserFields,
+    loadEventMeta,
+    usesUserCollection
+} = require('../utils/eventUsers');
 const {
     registrationFingerprint,
     findRecentDuplicateUser,
@@ -118,6 +137,12 @@ function findEventUserByEmail(eventDoc, email) {
     const user = eventDoc.users.find(u => u.email && String(u.email).trim().toLowerCase() === normalized);
     if (!user) return null;
     return user.toObject ? user.toObject({ minimize: false }) : user;
+}
+
+/** getEventLean 已 hydrate 的 RSVP 名單（embedded／dual／collection 都在 doc.users） */
+function rsvpUsersFromHydratedEvent(eventDoc) {
+    if (!eventDoc || !Array.isArray(eventDoc.users)) return [];
+    return eventDoc.users;
 }
 
 /** 從 event.users 以 email 找 userId（供郵件記錄；優先改用 transaction.userId） */
@@ -985,6 +1010,61 @@ exports.importEventFormPackage = async (req, res) => {
     }
 };
 
+/** 活動列表用：唔拉 users／guestList；回傳 userCount + checkedInCount */
+async function listEventsForAdminList(filter = {}) {
+    const EventUser = require('../model/EventUser');
+    const rows = await Event.aggregate([
+        { $match: filter },
+        { $sort: { created_at: -1 } },
+        {
+            $project: {
+                name: 1,
+                from: 1,
+                to: 1,
+                created_at: 1,
+                usersStorageMode: 1,
+                userCount: { $size: { $ifNull: ['$users', []] } },
+                checkedInCount: {
+                    $size: {
+                        $filter: {
+                            input: { $ifNull: ['$users', []] },
+                            as: 'u',
+                            cond: { $eq: ['$$u.isCheckIn', true] }
+                        }
+                    }
+                }
+            }
+        }
+    ]);
+
+    // dual／collection：用 EventUser 計數（collection 下 embedded 已空）
+    const needCol = rows.filter((r) => r.usersStorageMode === 'dual' || r.usersStorageMode === 'collection');
+    if (needCol.length) {
+        const counts = await EventUser.aggregate([
+            { $match: { eventId: { $in: needCol.map((r) => r._id) }, listType: 'rsvp' } },
+            {
+                $group: {
+                    _id: '$eventId',
+                    n: { $sum: 1 },
+                    checkedIn: { $sum: { $cond: [{ $eq: ['$isCheckIn', true] }, 1, 0] } }
+                }
+            }
+        ]);
+        const map = new Map(counts.map((c) => [String(c._id), c]));
+        for (const r of needCol) {
+            const c = map.get(String(r._id));
+            r.userCount = c ? c.n : 0;
+            r.checkedInCount = c ? c.checkedIn : 0;
+        }
+    }
+
+    return rows.map((r) => ({
+        ...r,
+        userCount: r.userCount || 0,
+        checkedInCount: r.checkedInCount || 0
+    }));
+}
+
 // 獲取用戶的事件
 exports.getUserEvents = async (req, res) => {
     try {
@@ -992,13 +1072,15 @@ exports.getUserEvents = async (req, res) => {
             return res.status(401).json({ message: '未授權：請先登入' });
         }
         const user = req.session.user;
-        let events;
-        if (user.role === 'admin') {
-            events = await Event.find({}).sort({ created_at: -1 });
-        } else {
+        let filter = {};
+        if (user.role !== 'admin') {
             const allowed = (user.allowedEvents || []).filter(Boolean);
-            events = allowed.length ? await Event.find({ _id: { $in: allowed } }) : [];
+            if (!allowed.length) {
+                return res.status(200).json([]);
+            }
+            filter = { _id: { $in: allowed.map((id) => new mongoose.Types.ObjectId(String(id))) } };
         }
+        const events = await listEventsForAdminList(filter);
         res.status(200).json(events);
     } catch (error) {
         console.error('Error fetching events:', error);
@@ -1256,7 +1338,7 @@ exports.renderApplicationForm = async (req, res) => {
     }
 
     try {
-        const event = await Event.findById(event_id);
+        const event = await getEventMeta(Event, event_id);
         if (!event) {
             return res.status(404).render('exvent/application_status', {
                 event_id,
@@ -1264,7 +1346,7 @@ exports.renderApplicationForm = async (req, res) => {
                 message: '找不到活動。'
             });
         }
-        const userDoc = event.users.id(userId);
+        const userDoc = await findRsvpUserInEvent(Event, event_id, userId, event);
         if (!userDoc) {
             return res.status(404).render('exvent/application_status', {
                 event_id,
@@ -1362,13 +1444,12 @@ exports.submitApplicationForm = async (req, res) => {
     }
 
     try {
-        const event = await Event.findById(event_id);
+        const event = await loadEventMeta(Event, event_id);
         if (!event) return res.status(404).json({ message: 'Event not found' });
 
-        const user = event.users.id(userId);
-        if (!user) return res.status(404).json({ message: 'User not found' });
+        const userObj = await findRsvpUserInEvent(Event, event_id, userId, event);
+        if (!userObj) return res.status(404).json({ message: 'User not found' });
 
-        const userObj = user.toObject ? user.toObject({ minimize: false }) : user;
         if (userObj.applicationCompleted) {
             return res.status(409).json({ message: '您已完成申請，不可再次修改。' });
         }
@@ -1400,6 +1481,12 @@ exports.submitApplicationForm = async (req, res) => {
             'applicationCompleted', 'applicationCompletedAt', 'paymentStatus', 'role'
         ]);
 
+        const $set = {
+            applicationCompleted: true,
+            applicationCompletedAt: new Date(),
+            modified_at: new Date()
+        };
+
         Object.keys(body).forEach((key) => {
             if (excluded.has(key)) return;
             if (allowedFieldNames.size && !allowedFieldNames.has(key) &&
@@ -1414,17 +1501,12 @@ exports.submitApplicationForm = async (req, res) => {
             if (/^agreementAgreed(_\d+)?$/.test(key) || key === 'termsAgreed') {
                 val = normalizeAgreementAgreed(val);
             }
-            user.set(key, val);
+            $set[key] = val;
         });
 
-        user.applicationCompleted = true;
-        user.applicationCompletedAt = new Date();
-        user.modified_at = new Date();
-        event.markModified('users');
-        await event.save();
-
-        const saved = event.users.id(userId);
-        const savedObj = saved && saved.toObject ? saved.toObject({ minimize: false }) : saved;
+        await updateRsvpUserFields(Event, event_id, userId, { $set }, event);
+        invalidateEventDocCache(event_id);
+        const savedObj = { ...userObj, ...$set };
 
         try {
             if (savedObj && savedObj.role !== 'guest') {
@@ -1479,12 +1561,13 @@ exports.addUserToEvent = async (req, res) => {
 
         const lockKey = registrationFingerprint(eventId, userData);
         const result = await withRegistrationLock(lockKey, async () => {
-            const event = await Event.findById(eventId); // 查找事件（lock 內重讀，避免並行漏睇）
+            const event = await loadEventMeta(Event, eventId);
             if (!event) {
                 return { status: 404, body: { message: 'Event not found' } };
             }
 
-            const recent = findRecentDuplicateUser(event, userData);
+            const existingUsers = await getRsvpUsers(Event, eventId, event);
+            const recent = findRecentDuplicateUser(existingUsers, userData);
             if (recent) {
                 const plain = recent.toObject ? recent.toObject({ minimize: false }) : { ...recent };
                 return {
@@ -1536,21 +1619,11 @@ exports.addUserToEvent = async (req, res) => {
                 }
             });
 
-            // 將用戶添加到事件中
-            event.users.push(newUser);
-
-            // 標記整個 users 數組為已修改，確保動態字段被保存
-            event.markModified('users');
-
-            await event.save(); // 保存事件
-            writeEventDocCache(event._id, event);
-
-            // 獲取新用戶的 _id
-            const savedUser = event.users[event.users.length - 1];
-            newUser._id = savedUser._id;
+            const savedUser = await addRsvpUser(Event, eventId, newUser, event);
+            invalidateEventDocCache(eventId);
 
             // 報名後寄信：有 Yes/No question → 只寄對應 template；否則用 auto welcome
-            if (newUser.role !== 'guest') {
+            if (savedUser.role !== 'guest') {
                 await exports.sendPostRegistrationEmailByPolicy(savedUser, event, { mode: 'welcome' });
             }
 
@@ -1558,7 +1631,7 @@ exports.addUserToEvent = async (req, res) => {
                 status: 201,
                 body: {
                     _id: savedUser._id,
-                    ...newUser,
+                    ...savedUser,
                 },
             };
         });
@@ -1639,7 +1712,7 @@ exports.sendBulkSMS = async (req, res) => {
     const { roles, templateId, userIds, sendToSelectedOnly } = req.body;
 
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -1650,21 +1723,22 @@ exports.sendBulkSMS = async (req, res) => {
             return res.status(404).json({ message: 'SMS template not found' });
         }
 
-        // 過濾用戶
+        // 過濾用戶（getEventLean 已 hydrate RSVP）
+        const allUsers = rsvpUsersFromHydratedEvent(event);
         let targetUsers = [];
         if (sendToSelectedOnly && userIds && userIds.length > 0) {
             // 只發送給選中的用戶
-            targetUsers = event.users.filter(user => userIds.includes(user._id.toString()));
+            targetUsers = allUsers.filter(user => userIds.includes(user._id.toString()));
         } else {
             // 根據角色過濾
             if (roles && roles.length > 0 && !roles.includes('')) {
-                targetUsers = event.users.filter(user => {
+                targetUsers = allUsers.filter(user => {
                     const userRole = user.role || '';
                     return roles.includes(userRole);
                 });
             } else {
                 // 發送給所有用戶
-                targetUsers = event.users;
+                targetUsers = allUsers;
             }
         }
 
@@ -1963,12 +2037,12 @@ exports.resendEmail = async (req, res) => {
     const { emailType, emailTemplateId } = req.body; // welcome, confirmation, reminder, thankYou, emailTemplateId (可選)
 
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
 
-        const user = event.users.id(userId);
+        const user = await findRsvpUserInEvent(Event, eventId, userId, event);
         if (!user) {
             return res.status(404).json({ message: 'User not found' });
         }
@@ -2168,7 +2242,7 @@ exports.sendPaymentConfirmationEmail = async (user, event, transaction) => {
 // 渲染用戶登入頁面
 exports.renderLoginPage = async (req, res) => {
     const { eventId } = req.params; // 獲取事件 ID
-    const event = await Event.findById(eventId)
+    const event = await getEventMeta(Event, eventId);
     res.render('events/login', { event }); // 渲染登入頁面，並傳遞事件 ID
 };
 
@@ -2177,13 +2251,13 @@ exports.loginUser = async (req, res) => {
     const { eventId, phone } = req.body; // 從請求中獲取事件 ID 和電話號碼
 
     try {
-        const event = await Event.findById(eventId).populate('users'); // 根據事件 ID 查詢事件並填充用戶信息
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
 
         // 查找用戶是否存在
-        const user = event.users.find(user => user.phone === phone);
+        const user = await findRsvpUserByPhone(Event, eventId, phone, event);
         if (user) {
             // 將用戶資料放入 session
             req.session.user = {
@@ -2211,26 +2285,26 @@ exports.updateUserInEvent = async (req, res) => {
     const { name, phone_code, phone, company } = req.body; // 從請求中獲取更新的用戶信息
 
     try {
-        const event = await Event.findById(eventId); // 根據事件 ID 查詢事件
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
 
-        // 查找用戶
-        const user = event.users.find(user => user.email === userEmail);
+        const user = await findRsvpUserByEmail(Event, eventId, userEmail, event);
         if (!user) {
             return res.status(404).json({ message: 'User not found in this event' });
         }
 
-        // 更新用戶信息
-        user.name = name || user.name;
-        user.phone_code = phone_code || user.phone_code;
-        user.phone = phone || user.phone;
-        user.company = company || user.company;
+        const $set = { modified_at: new Date() };
+        if (name) $set.name = name;
+        if (phone_code) $set.phone_code = phone_code;
+        if (phone) $set.phone = phone;
+        if (company) $set.company = company;
 
-        await event.save(); // 保存事件
+        await updateRsvpUserFields(Event, eventId, user._id, { $set }, event);
+        invalidateEventDocCache(eventId);
 
-        res.status(200).json(event);
+        res.status(200).json({ ...user, ...$set });
     } catch (error) {
         console.error('Error updating user in event:', error);
         res.status(500).json({ message: 'Error updating user in event' });
@@ -2242,23 +2316,20 @@ exports.removeUserFromEvent = async (req, res) => {
     const { eventId, userId } = req.params; // 從請求參數中獲取事件 ID 和用戶 ID
 
     try {
-        const event = await Event.findById(eventId); // 根據事件 ID 查詢事件
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
 
-        // 查找用戶的索引
-        const userIndex = event.users.findIndex(user => user._id.toString() === userId);
-        if (userIndex === -1) {
+        const existing = await findRsvpUserInEvent(Event, eventId, userId, event);
+        if (!existing) {
             return res.status(404).json({ message: 'User not found in this event' });
         }
 
-        // 從用戶數組中移除用戶
-        event.users.splice(userIndex, 1);
-        await event.save(); // 保存事件
-        writeEventDocCache(eventId, event);
+        await removeRsvpUsers(Event, eventId, [userId], event);
+        invalidateEventDocCache(eventId);
 
-        res.status(200).json(event);
+        res.status(200).json({ message: 'User removed', eventId, userId });
     } catch (error) {
         console.error('Error removing user from event:', error);
         res.status(500).json({ message: 'Error removing user from event' });
@@ -2364,7 +2435,7 @@ exports.renderEventSettingsPage = async (req, res) => {
         const denied = assertEventSettingsAccess(req, req.params.eventId);
         if (denied && denied.status === 401) return res.redirect('/login');
         if (denied) return res.status(403).send('No access to this event');
-        const event = await Event.findById(req.params.eventId);
+        const event = await getEventMeta(Event, req.params.eventId);
         if (!event) return res.status(404).send('Event not found');
         const availableEvents = await listEventsForSettingsPicker(req, req.params.eventId);
         const linkedIds = (event.linkedCheckInEventIds || []).map((id) => String(id));
@@ -2437,13 +2508,16 @@ exports.renderEventsList = async (req, res) => {
             return res.redirect('/login');
         }
         const user = req.session.user;
-        let events;
-        if (user.role === 'admin') {
-            events = await Event.find({}).sort({ created_at: -1 });
-        } else {
+        let filter = {};
+        if (user.role !== 'admin') {
             const allowed = (user.allowedEvents || []).filter(Boolean);
-            events = allowed.length ? await Event.find({ _id: { $in: allowed } }) : [];
+            if (!allowed.length) {
+                return res.render('admin/events_list', { events: [], isAdmin: false });
+            }
+            filter = { _id: { $in: allowed.map((id) => new mongoose.Types.ObjectId(String(id))) } };
         }
+        // 以前 Event.find({}) 會拉晒所有活動嘅 users[]（單個 Main 已 ~1.6MB）→ 列表頁可 20s+
+        const events = await listEventsForAdminList(filter);
         res.render('admin/events_list', {
             events,
             isAdmin: user.role === 'admin'
@@ -2655,8 +2729,8 @@ exports.scanEventUsers = async (req, res) => {
     const { eventId } = req.params; // 從請求參數中獲取 eventId
 
     try {
-        // 查詢事件以確保存在
-        const event = await Event.findById(eventId);
+        // dual/collection：由 EventUser hydrate，避免拉成份 embedded users
+        const event = await getEventLean(Event, eventId);
         if (!event) {
             return res.status(404).send('找不到該事件 ID'); // 如果事件不存在，返回 404 錯誤
         }
@@ -2717,29 +2791,32 @@ exports.renderProfilePage = async (req, res) => {
     }
     
     try {
-        // 從數據庫重新獲取最新的用戶數據，確保積分等資料是最新的
-        const event = await Event.findById(eventId);
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
-        
-        const latestUser = event.users.id(user._id);
+
+        const latestUser = await findRsvpUserInEvent(Event, eventId, user._id, event);
         if (!latestUser) {
             return res.redirect(`/events/${eventId}/login`); // 如果找不到用戶，重定向到登入頁面
         }
-        
+
+        const userPlain = typeof latestUser.toObject === 'function'
+            ? latestUser.toObject({ minimize: false })
+            : latestUser;
+
         // 更新 session 中的用戶數據，保持登入狀態
         req.session.user = {
-            _id: latestUser._id,
-            name: latestUser.name,
-            email: latestUser.email,
-            phone: latestUser.phone,
-            point: latestUser.point,
-            isCheckIn: latestUser.isCheckIn
+            _id: userPlain._id,
+            name: userPlain.name,
+            email: userPlain.email,
+            phone: userPlain.phone,
+            point: userPlain.point,
+            isCheckIn: userPlain.isCheckIn
         };
         
         res.render('events/profile', { 
-            user: latestUser.toObject(), // 將 Mongoose 文檔轉換為普通對象
+            user: userPlain,
             eventId 
         }); // 渲染用戶資料頁面，並傳遞最新的用戶資料和事件 ID
     } catch (error) {
@@ -2775,7 +2852,7 @@ exports.getAttendee = async (req, res) => {
     const { eventId, attendeeId } = req.params;
 
     try {
-        const event = await Event.findById(eventId);
+        const event = await Event.findById(eventId).select('-users -guestList');
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
@@ -2825,7 +2902,7 @@ exports.getPromoteInfo = async (req, res) => {
     const { eventId, attendeeId } = req.params;
 
     try {
-        const event = await Event.findById(eventId);
+        const event = await Event.findById(eventId).select('-users -guestList');
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
@@ -2846,7 +2923,7 @@ exports.getPromoteInfo = async (req, res) => {
 exports.renderCreateAttendeePage = async (req, res) => {
     const { eventId } = req.params; // 獲取事件 ID
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
@@ -2861,7 +2938,7 @@ exports.renderCreateAttendeePage = async (req, res) => {
 exports.renderAttendeesListPage = async (req, res) => {
     const { eventId } = req.params; // 獲取事件 ID
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
@@ -2876,7 +2953,7 @@ exports.renderAttendeesListPage = async (req, res) => {
 exports.renderGuestListPage = async (req, res) => {
     const { eventId } = req.params; // 獲取事件 ID
     try {
-        const event = await Event.findById(eventId);
+        const event = await Event.findById(eventId).select('-users');
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -2903,7 +2980,7 @@ exports.renderGuestConfirmPage = async (req, res) => {
     }
     
     try {
-        const event = await Event.findById(eventId);
+        const event = await Event.findById(eventId).select('-users');
         if (!event) {
             return res.status(404).send('Event not found (找不到活動)');
         }
@@ -2920,7 +2997,7 @@ exports.renderGuestConfirmPage = async (req, res) => {
         // 檢查是否已經在 RSVP 列表中
         let alreadyInRSVP = false;
         if (guest.email) {
-            const existingUser = event.users.find(u => u.email === guest.email);
+            const existingUser = await findRsvpUserByEmail(Event, eventId, guest.email, event);
             if (existingUser) {
                 alreadyInRSVP = true;
             }
@@ -3190,7 +3267,7 @@ exports.exportGuestList = async (req, res) => {
     const { eventId } = req.params;
     
     try {
-        const event = await Event.findById(eventId);
+        const event = await Event.findById(eventId).select('-users');
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -3252,7 +3329,8 @@ exports.addGuestToRSVP = async (req, res) => {
     const { eventId, guestId } = req.params;
 
     try {
-        const event = await Event.findById(eventId);
+        // guestList 仍嵌喺 Event；users 走 EventUser helpers
+        const event = await Event.findById(eventId).select('-users');
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -3268,26 +3346,22 @@ exports.addGuestToRSVP = async (req, res) => {
 
         // 檢查 RSVP 列表中是否已存在（根據 email）
         if (guest.email) {
-            const existingUser = event.users.find(u => u.email === guest.email);
+            const existingUser = await findRsvpUserByEmail(Event, eventId, guest.email, event);
             if (existingUser) {
                 return res.status(400).json({ message: 'User with this email already exists in RSVP list' });
             }
         }
 
         // 將來賓轉換為用戶對象
-        const guestData = guest.toObject ? guest.toObject() : guest;
+        const guestData = guest.toObject ? guest.toObject() : { ...guest };
         delete guestData._id; // 移除原來的 _id，讓 MongoDB 生成新的
 
-        // 添加到 RSVP 列表
-        event.users.push(guestData);
+        const newUser = await addRsvpUser(Event, eventId, guestData, event);
 
         // 從 Guest List 中移除
         event.guestList.pull(guestId);
-
         await event.save();
-
-        // 獲取新用戶的 _id
-        const newUser = event.users[event.users.length - 1];
+        invalidateEventDocCache(eventId);
 
         // 根據設置決定是否發送歡迎消息
         if (newUser.role !== 'guest' && event.emailSettings && event.emailSettings.sendWelcomeEmail) {
@@ -3312,7 +3386,7 @@ exports.sendSmsToGuestList = async (req, res) => {
     const { roles, templateId } = req.body;
 
     try {
-        const event = await Event.findById(eventId);
+        const event = await Event.findById(eventId).select('-users');
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -3416,7 +3490,7 @@ exports.sendSmsToGuestList = async (req, res) => {
 exports.renderAddPointPage = async (req, res) => {
     const { eventId, attendeeId } = req.params; // 獲取事件 ID 和參展商 ID
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
@@ -3435,7 +3509,7 @@ exports.renderAddPointPage = async (req, res) => {
 exports.renderAttendeePointListPage = async (req, res) => {
     const { eventId, attendeeId } = req.params; // 獲取事件 ID 和參展商 ID
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
@@ -3458,13 +3532,13 @@ exports.gainPoint = async (req, res) => {
     const { userId, attendeeId, promo_code_id } = req.body; // 獲取用戶 ID、參展商 ID 和促銷代碼 ID
 
     try {
-        const event = await Event.findById(eventId);
+        const event = await Event.findById(eventId).select('-users -guestList');
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
 
         // 檢查用戶是否存在於事件的 users 中
-        const user = event.users.id(userId);
+        const user = await findRsvpUserInEvent(Event, eventId, userId, event);
         if (!user) {
             return res.status(404).json({ message: '找不到該用戶' });
         }
@@ -3486,27 +3560,32 @@ exports.gainPoint = async (req, res) => {
         }
 
         // 檢查促銷代碼是否已經使用過
-        const promoUsed = user.promos.some(p => 
-            p.promo_code_id.toString() === promo_code_id
+        const promos = Array.isArray(user.promos) ? user.promos : [];
+        const promoUsed = promos.some(p => 
+            p.promo_code_id && p.promo_code_id.toString() === promo_code_id
         );
 
         if (promoUsed) {
             return res.status(400).json({ message: '分數已經使用過' });
         }
 
-        // 增加用戶的點數
-        user.point += promo.point; // 從促銷代碼中獲取點數
-
-        // 將促銷代碼添加到用戶的 promos 中
-        user.promos.push({
+        const nextPoint = (user.point || 0) + (promo.point || 0);
+        const nextPromos = promos.concat([{
             event_id: eventId,
-            attendee_id: attendeeId, // 使用找到的參展商 ID
-            promo_code_id: promo._id // 使用找到的促銷代碼的 _id
-        });
+            attendee_id: attendeeId,
+            promo_code_id: promo._id
+        }]);
 
-        await event.save(); // 保存事件的更改
+        await updateRsvpUserFields(
+            Event,
+            eventId,
+            userId,
+            { $set: { point: nextPoint, promos: nextPromos, modified_at: new Date() } },
+            event
+        );
+        invalidateEventDocCache(eventId);
 
-        res.status(200).json({ message: '點數增加成功', points: user.point });
+        res.status(200).json({ message: '點數增加成功', points: nextPoint });
     } catch (error) {
         console.error('Error gaining points:', error);
         res.status(500).json({ message: '伺服器錯誤' });
@@ -3516,7 +3595,7 @@ exports.gainPoint = async (req, res) => {
 // 參展商登入頁面
 exports.attendeeLoginPage = async (req, res) => {
     const { eventId } = req.params; // 獲取事件 ID
-    const event = await Event.findById(eventId)
+    const event = await getEventMeta(Event, eventId)
     res.render('events/attendee_login', { event }); // 渲染參展商登入頁面
 };
 
@@ -3576,13 +3655,13 @@ exports.addPoints = async (req, res) => {
     const { userId, points } = req.body; // 獲取用戶 ID 和分數
 
     try {
-        const event = await Event.findById(eventId); // 查找事件
+        const event = await Event.findById(eventId).select('-users -guestList');
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
 
         // 查找用戶
-        const user = event.users.find(user => user._id.toString() === userId);
+        const user = await findRsvpUserInEvent(Event, eventId, userId, event);
         if (!user) {
             return res.status(404).json({ message: '找不到該用戶' });
         }
@@ -3593,13 +3672,17 @@ exports.addPoints = async (req, res) => {
             return res.status(404).json({ message: '找不到該參展商' });
         }
 
-        // 更新分數
-        if (!user.points) {
-            user.points = []; // 如果沒有分數數組，則初始化
-        }
-        user.points.push({ attendee_id: attendeeId, point: points }); // 添加分數
+        const nextPoints = Array.isArray(user.points) ? user.points.slice() : [];
+        nextPoints.push({ attendee_id: attendeeId, point: points });
 
-        await event.save(); // 保存事件
+        await updateRsvpUserFields(
+            Event,
+            eventId,
+            userId,
+            { $set: { points: nextPoints, modified_at: new Date() } },
+            event
+        );
+        invalidateEventDocCache(eventId);
 
         res.status(200).json({ message: '分數已成功添加' });
     } catch (error) {
@@ -3612,14 +3695,15 @@ exports.getLeaderboard = async (req, res) => {
     const { eventId } = req.params; // 獲取事件 ID
 
     try {
-        const event = await Event.findById(eventId).populate('users'); // 查找事件並填充用戶信息
+        const event = await getEventLean(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: '找不到該事件' });
         }
 
-        // 計算每個用戶的總分數
-        const usersWithPoints = event.users.map(user => {
-            const totalPoints = user.points.reduce((acc, point) => acc + point.point, 0); // 計算總分數
+        // 計算每個用戶的總分數（getEventLean 已 hydrate RSVP）
+        const usersWithPoints = rsvpUsersFromHydratedEvent(event).map(user => {
+            const pts = Array.isArray(user.points) ? user.points : [];
+            const totalPoints = pts.reduce((acc, point) => acc + (point.point || 0), 0);
             return {
                 name: user.name,
                 totalPoints: totalPoints
@@ -3660,7 +3744,7 @@ exports.createPoint = async (req, res) => {
 exports.getPoints = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -3893,7 +3977,7 @@ function buildWinnerWithFullUserData(winner, fullUser, prizeImage) {
 exports.addLuckydrawUser = async (req, res) => {
     const { _id, name, company, table, prizeId } = req.body; // 獲取中獎者資料和獎品ID
     try {
-        const event = await Event.findById(req.params.eventId);
+        const event = await Event.findById(req.params.eventId).select('-users');
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -3939,6 +4023,7 @@ exports.addLuckydrawUser = async (req, res) => {
         event.winners.push(winner);
         event.maxLuckydrawOrder = Math.max(event.maxLuckydrawOrder || 0, nextOrder);
         await event.save();
+        invalidateEventDocCache(req.params.eventId);
 
         prize.unit -= 1;
         await prize.save();
@@ -3947,7 +4032,7 @@ exports.addLuckydrawUser = async (req, res) => {
         try {
             const io = getSocket();
             const room = `luckydraw:${req.params.eventId}`;
-            const fullUser = event.users.find(u => u._id && u._id.equals(_id));
+            const fullUser = await findRsvpUserInEvent(Event, req.params.eventId, _id, event);
             const winnerForSocket = buildWinnerWithFullUserData(winner, fullUser, getPrizePictureUrl(prize.picture)); // prizeImage URL
             io.to(room).emit('luckydraw:winner_added', { winner: winnerForSocket });
         } catch (socketError) {
@@ -3976,15 +4061,23 @@ exports.batchDrawWinners = async (req, res) => {
             return res.status(400).send('Please select a prize.');
         }
 
-        const event = await Event.findById(eventId).populate('users');
+        const eventLean = await getEventLean(Event, eventId);
+        if (!eventLean) {
+            return res.status(404).send('Event not found.');
+        }
+        // 寫入 winners 仍要 mongoose doc；唔 load／唔寫 users，避免 save 時覆寫 embedded
+        const event = await Event.findById(eventId).select('-users');
         if (!event) {
             return res.status(404).send('Event not found.');
         }
 
-        // 獲取所有已經簽到且未中獎的用戶
-        const availablePeople = event.users.filter(user => 
-            user.isCheckIn === true && 
-            !event.winners.some(winner => winner._id && winner._id.equals(user._id))
+        const winnerIds = new Set(
+            (event.winners || []).filter((w) => w && w._id).map((w) => String(w._id))
+        );
+        const availablePeople = rsvpUsersFromHydratedEvent(eventLean).filter((user) =>
+            user.isCheckIn === true &&
+            user._id &&
+            !winnerIds.has(String(user._id))
         );
 
         if (availablePeople.length === 0) {
@@ -4034,6 +4127,7 @@ exports.batchDrawWinners = async (req, res) => {
         const lastOrder = nextOrder + actualCount - 1;
         event.maxLuckydrawOrder = Math.max(event.maxLuckydrawOrder || 0, lastOrder);
         await event.save();
+        invalidateEventDocCache(eventId);
 
         prize.unit -= actualCount;
         await prize.save();
@@ -4068,7 +4162,7 @@ exports.batchDrawWinners = async (req, res) => {
 exports.renderLuckydrawPage = async (req, res) => {
     const { eventId } = req.params; // 獲取 eventId
     try {
-        const event = await Event.findById(eventId).populate('users'); // 獲取事件並填充用戶和中獎者
+        const event = await getEventLean(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -4077,12 +4171,11 @@ exports.renderLuckydrawPage = async (req, res) => {
         const Prize = require('../model/Prize');
         const prizes = await Prize.find({ eventId });
 
-        // 日誌輸出 winners 陣列
-        console.log('Winners:', event.winners);
-
-        // 獲取所有已經簽到且未中獎的用戶
-        const availablePeople = event.users.filter(user => 
-            user.isCheckIn === true && !event.winners.some(winner => winner._id && winner._id.equals(user._id)) // 確保 winner._id 存在
+        const winnerIds = new Set(
+            (event.winners || []).filter((w) => w && w._id).map((w) => String(w._id))
+        );
+        const availablePeople = rsvpUsersFromHydratedEvent(event).filter((user) =>
+            user.isCheckIn === true && user._id && !winnerIds.has(String(user._id))
         );
 
         res.render('events/luckydraw', { eventId, availablePeople, prizes }); // 傳遞可用的參與者和獎品列表
@@ -4096,7 +4189,7 @@ exports.renderLuckydrawPage = async (req, res) => {
 exports.renderLuckydrawPanelPage = async (req, res) => {
     const { eventId } = req.params; // 獲取 eventId
     try {
-        const event = await Event.findById(eventId).populate('users'); // 獲取事件並填充用戶和中獎者
+        const event = await getEventLean(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -4112,9 +4205,11 @@ exports.renderLuckydrawPanelPage = async (req, res) => {
             return doc;
         });
 
-        // 獲取所有已經簽到且未中獎的用戶
-        const availablePeople = event.users.filter(user => 
-            user.isCheckIn === true && !event.winners.some(winner => winner._id && winner._id.equals(user._id)) // 確保 winner._id 存在
+        const winnerIds = new Set(
+            (event.winners || []).filter((w) => w && w._id).map((w) => String(w._id))
+        );
+        const availablePeople = rsvpUsersFromHydratedEvent(event).filter((user) =>
+            user.isCheckIn === true && user._id && !winnerIds.has(String(user._id))
         );
 
         res.render('admin/luckydraw_panel', { eventId, availablePeople, prizes: prizesWithPictureUrl, baseUrl }); // 傳遞獎品（含 pictureUrl）與 baseUrl
@@ -4135,7 +4230,7 @@ function generatePIN() {
 exports.renderScanPointUsersPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -4282,7 +4377,7 @@ exports.regeneratePIN = async (req, res) => {
 exports.renderScanPointLoginPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -4344,7 +4439,7 @@ exports.renderScanPointScanPage = async (req, res) => {
             return res.redirect(`/events/${eventId}/attendee`);
         }
         
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -4377,7 +4472,7 @@ exports.addPointsByScan = async (req, res) => {
             });
         }
         
-        const event = await Event.findById(eventId);
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ 
                 success: false, 
@@ -4386,7 +4481,7 @@ exports.addPointsByScan = async (req, res) => {
         }
         
         // 查找用戶
-        const user = event.users.id(userId);
+        const user = await findRsvpUserInEvent(Event, eventId, userId, event);
         if (!user) {
             return res.status(404).json({ 
                 success: false, 
@@ -4396,9 +4491,15 @@ exports.addPointsByScan = async (req, res) => {
         
         // 添加積分
         const previousPoints = user.point || 0;
-        user.point = previousPoints + parseInt(points);
-        
-        await event.save();
+        const nextPoints = previousPoints + parseInt(points, 10);
+        await updateRsvpUserFields(
+            Event,
+            eventId,
+            userId,
+            { $set: { point: nextPoints, modified_at: new Date() } },
+            event
+        );
+        invalidateEventDocCache(eventId);
         
         res.status(200).json({ 
             success: true, 
@@ -4409,8 +4510,8 @@ exports.addPointsByScan = async (req, res) => {
                 company: user.company,
                 table: user.table,
                 previousPoints: previousPoints,
-                addedPoints: parseInt(points),
-                currentPoints: user.point
+                addedPoints: parseInt(points, 10),
+                currentPoints: nextPoints
             }
         });
     } catch (error) {
@@ -4425,7 +4526,7 @@ exports.addPointsByScan = async (req, res) => {
 exports.renderTreasureHuntPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -4656,7 +4757,7 @@ exports.renderAttachmentsPage = async (req, res) => {
             return res.redirect('/login');
         }
         
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found');
         }
@@ -4676,7 +4777,7 @@ exports.getAttachments = async (req, res) => {
     const { eventId } = req.params;
     
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ 
                 success: false, 
@@ -4770,7 +4871,7 @@ exports.renderTreasureHuntScanPage = async (req, res) => {
     const { eventId } = req.params;
     
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -4784,21 +4885,27 @@ exports.renderTreasureHuntScanPage = async (req, res) => {
         
         // 獲取用戶的掃描歷史記錄
         let scanHistory = [];
+        let userPoints = 0;
         if (userId) {
-            const user = event.users.id(userId);
-            if (user && user.scannedTreasureItems && user.scannedTreasureItems.length > 0) {
-                // 根據已掃描的項目 ID 查找對應的項目信息
-                scanHistory = user.scannedTreasureItems.map(itemId => {
-                    const item = event.treasureHuntItems.id(itemId);
-                    if (item) {
-                        return {
-                            itemId: itemId.toString(),
-                            name: item.name,
-                            points: item.points
-                        };
-                    }
-                    return null;
-                }).filter(item => item !== null); // 過濾掉找不到的項目
+            const user = await findRsvpUserInEvent(Event, eventId, userId, event);
+            if (user) {
+                userPoints = user.point || 0;
+                if (user.scannedTreasureItems && user.scannedTreasureItems.length > 0) {
+                    const items = event.treasureHuntItems || [];
+                    scanHistory = user.scannedTreasureItems.map(itemId => {
+                        const item = typeof items.id === 'function'
+                            ? items.id(itemId)
+                            : items.find((it) => it && String(it._id) === String(itemId));
+                        if (item) {
+                            return {
+                                itemId: itemId.toString(),
+                                name: item.name,
+                                points: item.points
+                            };
+                        }
+                        return null;
+                    }).filter(item => item !== null);
+                }
             }
         }
         
@@ -4806,7 +4913,7 @@ exports.renderTreasureHuntScanPage = async (req, res) => {
             eventId,
             userId: userId || null,
             scanHistory: scanHistory || [],
-            userPoints: userId ? (event.users.id(userId)?.point || 0) : 0
+            userPoints
         });
     } catch (error) {
         console.error('Error rendering treasure hunt scan page:', error);
@@ -4828,7 +4935,7 @@ exports.scanTreasureHuntQRCode = async (req, res) => {
             return res.status(400).json({ success: false, message: '請提供用戶 ID' });
         }
         
-        const event = await Event.findById(eventId);
+        const event = await Event.findById(eventId).select('-users -guestList');
         if (!event) {
             return res.status(404).json({ success: false, message: '找不到該事件' });
         }
@@ -4851,20 +4958,14 @@ exports.scanTreasureHuntQRCode = async (req, res) => {
         }
         
         // 查找用戶
-        const user = event.users.id(userId);
+        const user = await findRsvpUserInEvent(Event, eventId, userId, event);
         if (!user) {
             return res.status(404).json({ success: false, message: '找不到該用戶' });
         }
         
-        // 檢查用戶是否已經掃描過這個 QR Code
-        // 初始化 scannedTreasureItems 陣列（如果不存在）
-        if (!user.scannedTreasureItems) {
-            user.scannedTreasureItems = [];
-        }
-        
-        // 檢查是否已經掃描過
+        const scanned = Array.isArray(user.scannedTreasureItems) ? user.scannedTreasureItems.slice() : [];
         const itemObjectId = new mongoose.Types.ObjectId(itemId);
-        const alreadyScanned = user.scannedTreasureItems.some(id => id.equals(itemObjectId));
+        const alreadyScanned = scanned.some((id) => String(id) === String(itemObjectId));
         
         if (alreadyScanned) {
             return res.status(400).json({ 
@@ -4873,14 +4974,24 @@ exports.scanTreasureHuntQRCode = async (req, res) => {
             });
         }
         
-        // 添加積分
         const previousPoints = user.point || 0;
-        user.point = previousPoints + item.points;
-        
-        // 記錄已掃描的項目
-        user.scannedTreasureItems.push(itemObjectId);
-        
-        await event.save();
+        const nextPoints = previousPoints + item.points;
+        scanned.push(itemObjectId);
+
+        await updateRsvpUserFields(
+            Event,
+            eventId,
+            userId,
+            {
+                $set: {
+                    point: nextPoints,
+                    scannedTreasureItems: scanned,
+                    modified_at: new Date()
+                }
+            },
+            event
+        );
+        invalidateEventDocCache(eventId);
         
         res.status(200).json({ 
             success: true, 
@@ -4894,7 +5005,7 @@ exports.scanTreasureHuntQRCode = async (req, res) => {
                 name: user.name,
                 previousPoints: previousPoints,
                 addedPoints: item.points,
-                currentPoints: user.point
+                currentPoints: nextPoints
             }
         });
     } catch (error) {
@@ -4921,11 +5032,11 @@ function collectFormConfigFields(formConfig) {
     return out;
 }
 
-/** 依 winner._id 在 event.users 找完整 user（含 FormConfig 動態欄位） */
-function findEventUserByWinnerId(event, winnerId) {
-    const id = winnerId && winnerId.toString();
-    if (!id || !event.users || !event.users.length) return null;
-    return event.users.find(u => u && u._id && u._id.toString() === id) || null;
+/** 依 winner._id 在已載入的 RSVP users 陣列找完整 user（含 FormConfig 動態欄位） */
+function findEventUserByWinnerId(users, winnerId) {
+    const id = winnerId != null ? String(winnerId) : '';
+    if (!id || !Array.isArray(users) || !users.length) return null;
+    return users.find((u) => u && u._id && String(u._id) === id) || null;
 }
 
 /** 取值：優先 user，再 winner；陣列轉字串 */
@@ -4943,11 +5054,12 @@ function getWinnerFieldValue(winner, user, fieldName) {
 const DEFAULT_LUCKYDRAW_LIST_FIELDS = ['name', 'company', 'table'];
 
 /** 組裝 List/Award/Export 用：欄位定義 + 每列儲存格 */
-function buildLuckydrawListRows(event, fieldNames) {
+async function buildLuckydrawListRows(event, fieldNames) {
     const names = Array.isArray(fieldNames) && fieldNames.length > 0 ? fieldNames : DEFAULT_LUCKYDRAW_LIST_FIELDS;
     const columnDefs = names.map(fieldName => ({ fieldName, label: fieldName }));
+    const rsvpUsers = await getRsvpUsers(Event, event._id, event);
     const rows = (event.winners || []).map(winner => {
-        const user = findEventUserByWinnerId(event, winner._id);
+        const user = findEventUserByWinnerId(rsvpUsers, winner._id);
         const cells = names.map(fieldName => ({
             fieldName,
             value: getWinnerFieldValue(winner, user, fieldName)
@@ -4967,7 +5079,7 @@ function buildLuckydrawListRows(event, fieldNames) {
 exports.renderAdminLuckydrawPage = async (req, res) => {
     const { eventId } = req.params; // 獲取 eventId
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -4989,7 +5101,7 @@ exports.renderAdminLuckydrawPage = async (req, res) => {
                 else labelByName[f] = f;
             }
         });
-        const { rows } = buildLuckydrawListRows(event, fieldNames);
+        const { rows } = await buildLuckydrawListRows(event, fieldNames);
         const columnDefs = fieldNames.map(fieldName => ({
             fieldName,
             label: labelByName[fieldName] || fieldName
@@ -5017,7 +5129,8 @@ exports.updateLuckydrawListColumns = async (req, res) => {
         if (!Array.isArray(fieldNames)) {
             return res.status(400).json({ message: 'fieldNames must be an array' });
         }
-        const event = await Event.findById(eventId);
+        // 要 save：用 mongoose doc，但唔拉 users
+        const event = await Event.findById(eventId).select('-users -guestList');
         if (!event) return res.status(404).json({ message: 'Event not found.' });
         const cleaned = fieldNames.map(f => String(f).trim()).filter(Boolean);
         if (cleaned.length === 0) {
@@ -5036,7 +5149,7 @@ exports.updateLuckydrawListColumns = async (req, res) => {
 exports.renderLuckydrawAwardPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -5067,7 +5180,7 @@ exports.renderLuckydrawAwardPage = async (req, res) => {
                 else labelByName[f] = f;
             }
         });
-        const { rows } = buildLuckydrawListRows(event, fieldNames);
+        const { rows } = await buildLuckydrawListRows(event, fieldNames);
         const columnDefs = fieldNames.map(fieldName => ({
             fieldName,
             label: labelByName[fieldName] || fieldName
@@ -5090,7 +5203,7 @@ exports.unlockLuckydrawAwardPage = async (req, res) => {
     const { eventId } = req.params;
     const { password } = req.body || {};
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found.' });
         }
@@ -5117,7 +5230,7 @@ exports.unlockLuckydrawAwardPage = async (req, res) => {
 exports.exportLuckydrawList = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found.');
         }
@@ -5137,7 +5250,7 @@ exports.exportLuckydrawList = async (req, res) => {
                 else labelByName[f] = f;
             }
         });
-        const { rows } = buildLuckydrawListRows(event, fieldNames);
+        const { rows } = await buildLuckydrawListRows(event, fieldNames);
         const workbook = new ExcelJS.Workbook();
         const worksheet = workbook.addWorksheet('中獎者列表');
 
@@ -5202,7 +5315,7 @@ exports.renderQRCodeLoginPage = async (req, res) => {
 exports.renderLuckydrawSetting = async (req, res) => {
     const eventId = req.params.eventId;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) return res.status(404).send('Event not found');
         const awardPasswordSet = !!(event.luckydrawAwardPassword && event.luckydrawAwardPassword.trim());
         res.render('admin/luckydraw_setting', { eventId, awardPasswordSet });
@@ -5250,7 +5363,7 @@ exports.renderEmailHtml = async (req, res) => {
     
     try {
         // 查詢事件和用戶信息
-        const event = await Event.findById(eventId); // 根據 eventId 查詢事件
+        const event = await getEventMeta(Event, eventId); // 根據 eventId 查詢事件
         // const user = await User.findById(userId); // 根據 userId 查詢用戶
 
         if (!event) {
@@ -5510,7 +5623,7 @@ exports.renderPaymentSettings = async (req, res) => {
         if (!req.session || !req.session.user || !req.session.user._id) {
             return res.redirect('/login');
         }
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found');
         }
@@ -5750,11 +5863,12 @@ async function completeFreePaymentTicketRegistration(event, ticket, userFormData
     const lockKey = registrationFingerprint(eventId, userFormData || {});
 
     return withRegistrationLock(lockKey, async () => {
-    // lock 內重讀，避免並行連撳各自 push
-    const freshEvent = await Event.findById(eventId);
+    // lock 內重讀 meta + users，避免並行連撳
+    const freshEvent = await loadEventMeta(Event, eventId);
     if (!freshEvent) throw new Error('Event not found');
 
-    const recent = findRecentDuplicateUser(freshEvent, userFormData || {});
+    const existingUsers = await getRsvpUsers(Event, eventId, freshEvent);
+    const recent = findRecentDuplicateUser(existingUsers, userFormData || {});
     if (recent) {
         const plain = recent.toObject ? recent.toObject({ minimize: false }) : { ...recent };
         return plain;
@@ -5786,12 +5900,9 @@ async function completeFreePaymentTicketRegistration(event, ticket, userFormData
         newUser.name = resolveUserDisplayName(newUser) || newUser.email || newUser.company || '未提供姓名';
     }
 
-    freshEvent.users.push(newUser);
-    freshEvent.markModified('users');
-    await freshEvent.save();
-
-    const savedUser = freshEvent.users[freshEvent.users.length - 1];
-    const userForEmail = { ...newUser, _id: savedUser._id };
+    const savedUser = await addRsvpUser(Event, eventId, newUser, freshEvent);
+    invalidateEventDocCache(eventId);
+    const userForEmail = { ...savedUser };
     const event = freshEvent;
 
     // 折扣碼（折後變 $0）：亦要記錄「誰用咗」
@@ -6175,12 +6286,13 @@ async function markTransactionPaidAndAddUser(transaction) {
         });
     }
 
-    eventDoc.users.push(newUser);
-    await eventDoc.save();
-    const addedUser = eventDoc.users[eventDoc.users.length - 1];
-    const addedUserObj = addedUser
-        ? (addedUser.toObject ? addedUser.toObject({ minimize: false }) : addedUser)
-        : null;
+    // promo 等仍可能寫入 eventDoc；RSVP user 走 EventUser helpers
+    if (typeof eventDoc.save === 'function') {
+        await eventDoc.save();
+    }
+    const addedUserObj = await addRsvpUser(Event, eventDoc._id, newUser, eventDoc);
+    invalidateEventDocCache(eventDoc._id);
+    const addedUser = addedUserObj;
 
     // 寫回 transaction.userId，之後 receipt／重發可用 MongoId 對準呢個 RSVP
     let paidTx = transaction;
@@ -6256,7 +6368,7 @@ exports.renderTransactionRecords = async (req, res) => {
         }
 
         // Find event
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found');
         }
@@ -6547,7 +6659,7 @@ function parseSelectedReportFields(raw) {
  */
 async function buildEventCheckInReportData(event, options = {}) {
     const eventId = event._id;
-    const users = event.users || [];
+    const users = rsvpUsersFromHydratedEvent(event);
 
     const transactions = await Transaction.find({ eventId })
         .sort({ updatedAt: -1 })
@@ -6643,7 +6755,7 @@ function addEventReportWorksheet(workbook, sheetName, reportData) {
 exports.outputReport = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).send('Event not found');
 
         const selectedKeys = parseSelectedReportFields(req.query.fields || (req.body && req.body.fields));
@@ -6691,13 +6803,15 @@ async function resolveBatchReportEvents(req) {
         }
     }
 
-    const events = await Event.find({ _id: { $in: eventIds } });
-    if (!events.length) {
+    // 逐個 getEventLean：dual/collection 由 EventUser hydrate，唔拉成份 embedded users
+    const ordered = [];
+    for (const id of eventIds) {
+        const ev = await getEventLean(Event, id);
+        if (ev) ordered.push(ev);
+    }
+    if (!ordered.length) {
         return { error: { status: 404, message: 'No events found' } };
     }
-
-    const byId = new Map(events.map((e) => [String(e._id), e]));
-    const ordered = eventIds.map((id) => byId.get(id)).filter(Boolean);
     return { eventIds, ordered };
 }
 
@@ -6834,21 +6948,18 @@ exports.batchDeleteUsers = async (req, res) => {
     const { userIds } = req.body; // 接收用戶ID數組
     
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
-        
-        // 過濾掉要刪除的用戶
-        const originalCount = event.users.length;
-        event.users = event.users.filter(user => !userIds.includes(user._id.toString()));
-        const deletedCount = originalCount - event.users.length;
-        
-        await event.save();
+
+        const ids = (userIds || []).map((id) => String(id));
+        await removeRsvpUsers(Event, eventId, ids, event);
+        invalidateEventDocCache(eventId);
         
         res.status(200).json({ 
-            message: `Successfully deleted ${deletedCount} users`,
-            deletedCount: deletedCount
+            message: `Successfully deleted ${ids.length} users`,
+            deletedCount: ids.length
         });
         
     } catch (error) {
@@ -6862,29 +6973,32 @@ exports.batchCheckInUsers = async (req, res) => {
     const { eventId } = req.params;
     
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
-        
+
+        const users = await getRsvpUsers(Event, eventId, event);
         const now = new Date();
         let checkedInCount = 0;
-        
-        // 將所有未 check in 的用戶設為 check in
-        event.users.forEach(user => {
-            if (!user.isCheckIn) {
-                user.isCheckIn = true;
-                user.checkInAt = now;
-                checkedInCount++;
-            }
-        });
-        
-        await event.save();
+
+        for (const user of users) {
+            if (!user || user.isCheckIn) continue;
+            await updateRsvpUserFields(
+                Event,
+                eventId,
+                user._id,
+                { $set: { isCheckIn: true, checkInAt: now, modified_at: now } },
+                event
+            );
+            checkedInCount += 1;
+        }
+        if (checkedInCount > 0) invalidateEventDocCache(eventId);
         
         res.status(200).json({ 
             message: `Successfully checked in ${checkedInCount} users`,
             checkedInCount: checkedInCount,
-            totalUsers: event.users.length
+            totalUsers: users.length
         });
         
     } catch (error) {
@@ -6899,7 +7013,7 @@ exports.batchSendEmails = async (req, res) => {
     const { userIds, emailType, emailTemplateId } = req.body; // userIds: 用戶ID數組, emailType: 郵件類型, emailTemplateId: 可選的模板ID
 
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -6923,7 +7037,7 @@ exports.batchSendEmails = async (req, res) => {
         // 遍歷所有選中的用戶
         for (const userId of userIds) {
             try {
-                const user = event.users.id(userId);
+                const user = await findRsvpUserInEvent(Event, eventId, userId, event);
                 if (!user) {
                     results.skipped++;
                     results.errors.push({ userId, error: 'User not found' });
@@ -6973,7 +7087,7 @@ exports.batchSendEmails = async (req, res) => {
             } catch (error) {
                 results.failed++;
                 results.errors.push({ userId, error: error.message });
-                const user = event.users.id(userId);
+                const user = await findRsvpUserInEvent(Event, eventId, userId, event);
                 results.details.push({
                     userId: userId,
                     email: user ? (user.email || null) : null,
@@ -7007,7 +7121,7 @@ exports.getEmailRecordDetails = async (req, res) => {
         }
 
         // Find event to verify access
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -7025,7 +7139,7 @@ exports.getEmailRecordDetails = async (req, res) => {
         let userInfo = null;
         let user = null;
         if (emailRecord.userId) {
-            user = event.users.id(emailRecord.userId);
+            user = await findRsvpUserInEvent(Event, eventId, emailRecord.userId, event);
             if (user) {
                 userInfo = {
                     name: user.name || user.email || 'Unknown',
@@ -7093,7 +7207,7 @@ exports.renderEmailRecords = async (req, res) => {
         }
 
         // Find event
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found');
         }
@@ -7496,7 +7610,7 @@ function flattenSeatingUser(userDoc) {
 exports.renderSeatingArrangementPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).send('Event not found');
 
         let formConfig = await FormConfig.findOne({ eventId });
@@ -7505,7 +7619,7 @@ exports.renderSeatingArrangementPage = async (req, res) => {
             await formConfig.save();
         }
         const fieldOptions = buildSeatingFormFieldOptions(formConfig);
-        const users = (event.users || []).map(flattenSeatingUser);
+        const users = rsvpUsersFromHydratedEvent(event).map(flattenSeatingUser);
 
         const seating = event.seatingArrangement
             ? (event.seatingArrangement.toObject ? event.seatingArrangement.toObject() : event.seatingArrangement)
@@ -7527,12 +7641,12 @@ exports.renderSeatingArrangementPage = async (req, res) => {
 exports.getSeatingArrangementApi = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId).select('seatingArrangement users');
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const seating = event.seatingArrangement
             ? (event.seatingArrangement.toObject ? event.seatingArrangement.toObject() : event.seatingArrangement)
             : { categoryFieldName: 'company', companionByUserId: {}, tables: [] };
-        const users = (event.users || []).map(flattenSeatingUser);
+        const users = rsvpUsersFromHydratedEvent(event).map(flattenSeatingUser);
         res.json({ seating, users });
     } catch (err) {
         console.error('getSeatingArrangementApi:', err);
@@ -7544,10 +7658,11 @@ exports.saveSeatingArrangementApi = async (req, res) => {
     const { eventId } = req.params;
     const { categoryFieldName, companionByUserId, tables } = req.body || {};
     try {
-        const event = await Event.findById(eventId);
+        const event = await Event.findById(eventId).select('-users -guestList');
         if (!event) return res.status(404).json({ message: 'Event not found' });
 
-        const userIdSet = new Set((event.users || []).map(u => u._id.toString()));
+        const rsvpUsers = await getRsvpUsers(Event, eventId, event);
+        const userIdSet = new Set((rsvpUsers || []).map(u => String(u._id)));
         const safeCompanion = companionByUserId && typeof companionByUserId === 'object' ? companionByUserId : {};
         const safeTables = Array.isArray(tables) ? tables : [];
 

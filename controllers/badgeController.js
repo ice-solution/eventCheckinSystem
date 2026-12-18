@@ -13,6 +13,10 @@ const {
     resolveBadgeConfig,
     setDefaultBadgeConfig,
 } = require('../utils/badgeResolve');
+const { getEventMeta, invalidate: invalidateEventDocCache } = require('../utils/eventDocCache');
+const { getRsvpUsers, loadEventMeta, storageModeOf } = require('../utils/eventUsers');
+const EventUser = require('../model/EventUser');
+const mongoose = require('mongoose');
 
 // 動態載入 canvas（如果可用）
 let createCanvas, loadImage;
@@ -30,7 +34,7 @@ try {
 exports.renderBadgeDesignPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -57,7 +61,8 @@ exports.renderBadgeDesignPage = async (req, res) => {
             defaultBadgeId = badgeConfigSummaries[0]._id;
         }
 
-        const testUsers = (event.users || []).map((u) => {
+        const rsvpUsers = await getRsvpUsers(Event, eventId, event);
+        const testUsers = (rsvpUsers || []).map((u) => {
             const obj = u.toObject ? u.toObject({ minimize: false }) : u;
             const name = resolveUserDisplayName(obj) || '';
             const email = (obj.email && String(obj.email).trim()) || '';
@@ -262,21 +267,26 @@ exports.deleteBadgeConfig = async (req, res) => {
             }
         }
 
-        // 清走仲指住已刪模板嘅 user.badgeConfigId
-        const event = await Event.findById(eventId);
-        if (event && Array.isArray(event.users)) {
-            let changed = false;
-            event.users.forEach((u) => {
-                if (u && u.badgeConfigId && String(u.badgeConfigId) === String(badgeConfigId)) {
-                    u.badgeConfigId = undefined;
-                    changed = true;
-                }
-            });
-            if (changed) {
-                event.markModified('users');
-                await event.save();
-            }
+        // 清走仲指住已刪模板嘅 user.badgeConfigId（唔載入 Event.users）
+        const meta = await loadEventMeta(Event, eventId);
+        const idStr = String(badgeConfigId);
+        const oid = mongoose.Types.ObjectId.isValid(idStr)
+            ? new mongoose.Types.ObjectId(idStr)
+            : null;
+        const badgeMatch = oid ? { $in: [oid, idStr] } : idStr;
+        const mode = storageModeOf(meta || {});
+        await EventUser.updateMany(
+            { eventId, listType: 'rsvp', badgeConfigId: badgeMatch },
+            { $unset: { badgeConfigId: '' }, $set: { modified_at: new Date() } }
+        );
+        if (meta && mode !== 'collection') {
+            await Event.updateOne(
+                { _id: eventId },
+                { $unset: { 'users.$[u].badgeConfigId': '' } },
+                { arrayFilters: [{ 'u.badgeConfigId': badgeMatch }] }
+            );
         }
+        invalidateEventDocCache(eventId);
 
         res.json({ message: 'Badge config deleted' });
     } catch (error) {
@@ -315,9 +325,9 @@ exports.generateTestImage = async (req, res) => {
             };
             usedRealUser = true;
         } else {
-            const event = await Event.findById(eventId);
-            if (event && event.users && event.users.length > 0) {
-                const user = event.users[0];
+            const users = await getRsvpUsers(Event, eventId);
+            if (users && users.length > 0) {
+                const user = users[0];
                 const userObject = user.toObject ? user.toObject({ minimize: false }) : user;
                 testData = {
                     user: userObject,
@@ -373,7 +383,7 @@ exports.generateUserBadgeImage = async (eventId, userId) => {
 
     const found = await findUserAcrossLinkedEvents(Event, eventId, userId);
     if (!found) {
-        const root = await Event.findById(eventId).select('_id');
+        const root = await Event.exists({ _id: eventId });
         const err = new Error(root ? 'User not found' : 'Event not found');
         err.status = 404;
         throw err;

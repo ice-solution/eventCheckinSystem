@@ -1,11 +1,10 @@
 const express = require('express');
 const bcrypt = require('bcrypt');
-const jwt = require('jsonwebtoken');
 
 const Auth = require('../model/Auth');
 const Event = require('../model/Event');
 const BadgeConfig = require('../model/BadgeConfig');
-const { authenticateJwt, getJwtSecret } = require('../utils/jwtAuth');
+const { authenticateJwt, signAdminToken } = require('../utils/jwtAuth');
 const permission = require('../middleware/permission');
 const formConfigController = require('../controllers/formConfigController');
 const eventsController = require('../controllers/eventsController');
@@ -20,6 +19,11 @@ const {
   enrichUserForCheckInList
 } = require('../utils/linkedCheckIn');
 const { resolveBadgeConfig } = require('../utils/badgeResolve');
+const {
+  removeRsvpUsers,
+  findRsvpUserInEvent
+} = require('../utils/eventUsers');
+const { invalidate: invalidateEventDocCache } = require('../utils/eventDocCache');
 
 const router = express.Router();
 
@@ -85,7 +89,7 @@ router.post('/login', async (req, res) => {
       role: user.role,
     };
 
-    const token = jwt.sign(payload, getJwtSecret(), { expiresIn: '7d' });
+    const token = signAdminToken(user);
 
     return res.json({
       token,
@@ -326,7 +330,7 @@ router.delete('/events/:eventId/users/:userId', authenticateJwt, async (req, res
 
   try {
     // 檢查權限：確認 event 存在且用戶有權限
-    const event = await Event.findById(eventId).select({ users: 1, owner: 1 });
+    const event = await Event.findById(eventId).select({ owner: 1, usersStorageMode: 1 });
     if (!event) {
       return res.status(404).json({ message: 'Event not found' });
     }
@@ -335,15 +339,13 @@ router.delete('/events/:eventId/users/:userId', authenticateJwt, async (req, res
       return;
     }
 
-    // 查找用戶的索引
-    const userIndex = event.users.findIndex(user => user._id.toString() === userId);
-    if (userIndex === -1) {
+    const existing = await findRsvpUserInEvent(Event, eventId, userId, event);
+    if (!existing) {
       return res.status(404).json({ message: 'User not found in this event' });
     }
 
-    // 從用戶數組中移除用戶
-    event.users.splice(userIndex, 1);
-    await event.save();
+    await removeRsvpUsers(Event, eventId, [userId], event);
+    invalidateEventDocCache(eventId);
 
     return res.json({ message: 'User deleted successfully' });
   } catch (err) {

@@ -34,6 +34,15 @@ const { render } = require('ejs');
 const { initSocket } = require('./socket'); // 引入 socket.js
 const { translate, getDict, resolveLang } = require('./utils/i18n');
 const { safeDisplayHtml, formatDisplayHtml, stripHtml } = require('./utils/safeDisplayHtml');
+const {
+    signAdminToken,
+    buildSessionUser,
+    setAdminTokenCookie,
+    clearAdminTokenCookie,
+    safeReturnTo,
+    loginRedirectUrl,
+    hydrateAdminSessionFromJwt,
+} = require('./utils/jwtAuth');
 
 const app = express();
 const PORT = process.env.PORT || 3377;
@@ -61,11 +70,13 @@ app.post('/web/webhook/stripe', express.raw({ type: 'application/json' }), event
 app.use(express.json({ limit: '1mb' })); // 解析 JSON（自訂表單大圖請用 multipart，勿塞 base64）
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(session({
-    secret: 'events', // 替換為您的密鑰
+    secret: process.env.SESSION_SECRET || process.env.JWT_SECRET || 'events',
     resave: false,
-    saveUninitialized: true
+    saveUninitialized: false,
 }));
 app.use(flash());
+// JWT cookie（同 iPad）：server restart 後仍可還原登入狀態
+app.use(hydrateAdminSessionFromJwt);
 app.set('view engine', 'ejs'); // 設置 EJS 作為模板引擎
 app.set('views', './views'); // 設置視圖文件夾
 
@@ -151,42 +162,41 @@ app.get('/rules', async (req, res) => {
     res.render('pages/rules');
 });
 app.get('/login', async (req, res) => {
-    res.render('admin/login');
+    const next = safeReturnTo(req.query && req.query.next, '');
+    res.render('admin/login', { next });
 });
 app.post('/login', async (req, res) => {
-    const { username, password } = req.body;
+    const { username, password, next: bodyNext } = req.body || {};
     console.log('Login attempt:', username); // 日誌登入嘗試
 
     try {
         const user = await Auth.findOne({ username });
         if (!user) {
-            return res.status(401).send(); // 用戶不存在
+            return res.status(401).json({ message: 'Invalid credentials' });
         }
         const isMatch = await bcrypt.compare(password, user.password);
         if (isMatch) {
-            const u = user.toObject ? user.toObject() : user;
-            req.session.user = {
-                _id: u._id,
-                username: u.username,
-                role: u.role || 'user',
-                allowedEvents: (u.allowedEvents || []).map(id => id && id.toString()),
-                eventPermissions: (u.eventPermissions || []).map(p => ({
-                    eventId: p.eventId && p.eventId.toString(),
-                    functions: p.functions || []
-                }))
-            };
-            return res.status(200).send(); // 登入成功
-        } else {
-            return res.status(401).send(); // 密碼不正確
+            req.session.user = buildSessionUser(user);
+            const token = signAdminToken(user);
+            setAdminTokenCookie(res, token);
+            const redirectTo = safeReturnTo(
+                bodyNext || (req.query && req.query.next) || req.get('Referer'),
+                '/events/list'
+            );
+            return res.status(200).json({ message: 'ok', redirect: redirectTo });
         }
+        return res.status(401).json({ message: 'Invalid credentials' });
     } catch (error) {
         console.error('Error during login:', error);
-        return res.status(500).send(); // 伺服器錯誤
+        return res.status(500).json({ message: 'Server error' });
     }
 });
 app.get('/logout', (req, res) => {
-    req.session.destroy(); // 銷毀 session
-    res.redirect('/login'); // 重定向到登入頁面
+    const returnTo = safeReturnTo(req.query && req.query.next || req.get('Referer'), '');
+    clearAdminTokenCookie(res);
+    req.session.destroy(() => {
+        res.redirect(loginRedirectUrl(returnTo));
+    });
 });
 
 app.get('/set-lang', (req, res) => {
@@ -203,11 +213,26 @@ app.get('/set-lang', (req, res) => {
 });
 
 // 中間件：檢查是否登入
+const wantsJsonResponse = (req) => {
+    const accept = String(req.get('Accept') || '');
+    const contentType = String(req.get('Content-Type') || '');
+    const xhr = String(req.get('X-Requested-With') || '').toLowerCase() === 'xmlhttprequest';
+    return xhr
+        || accept.includes('application/json')
+        || contentType.includes('application/json');
+};
+
 const isAuthenticated = (req, res, next) => {
-    if (req.session.user) {
+    if (req.session && req.session.user) {
         return next(); // 已登入，繼續
     }
-    res.redirect('/login'); // 未登入，重定向到登入頁
+    const returnTo = safeReturnTo(req.originalUrl || req.url, '/events/list');
+    const loginUrl = loginRedirectUrl(returnTo);
+    // fetch／API 請求唔好 redirect 到 login HTML，否則前端 response.json() 會爆
+    if (wantsJsonResponse(req)) {
+        return res.status(401).json({ message: 'Unauthorized', redirect: loginUrl });
+    }
+    res.redirect(loginUrl);
 };
 
 // Email Tracking 路由（需要在其他路由之前，避免衝突）

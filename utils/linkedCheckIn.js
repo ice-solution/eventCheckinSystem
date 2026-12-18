@@ -11,6 +11,11 @@ const {
     writeCache,
     patchCachedUser
 } = require('./eventDocCache');
+const {
+    findRsvpUserById,
+    updateRsvpUserFields
+} = require('./eventUsers');
+const EventUser = require('../model/EventUser');
 
 function leanHasUser(leanDoc, userId) {
     const uid = String(userId);
@@ -67,7 +72,7 @@ function getLinkedEventIdStrings(rootEvent) {
 }
 
 /**
- * 只用 lean／cache 定位 user（唔 findById 成份大 document）。
+ * 定位 user：優先 EventUser._id（快），再確認屬於 root／linked。
  * @returns {Promise<{ homeEventId: string, sourceEventName: string, user: object, homeLean: object }|null>}
  */
 async function locateUserAcrossLinkedEvents(Event, rootEventId, userId) {
@@ -78,6 +83,25 @@ async function locateUserAcrossLinkedEvents(Event, rootEventId, userId) {
     const rootLean = await getEventLean(Event, rootOid);
     if (!rootLean) return null;
 
+    const allowed = new Set([
+        String(rootLean._id),
+        ...getLinkedEventIdStrings(rootLean)
+    ]);
+
+    // 快路徑：EventUser by _id
+    const colUser = await findRsvpUserById(userOid);
+    if (colUser && allowed.has(String(colUser.eventId))) {
+        let homeLean = peekEventLean(colUser.eventId);
+        if (!homeLean) homeLean = await getEventLean(Event, colUser.eventId);
+        return {
+            homeEventId: String(colUser.eventId),
+            sourceEventName: (homeLean && homeLean.name) || '',
+            user: userToPlain(colUser),
+            homeLean: homeLean || rootLean
+        };
+    }
+
+    // fallback：掃 cache／lean users（embedded）
     const uid = String(userOid);
     const pickUser = (lean) => ((lean && lean.users) || []).find((u) => u && String(u._id) === uid);
 
@@ -110,49 +134,65 @@ async function locateUserAcrossLinkedEvents(Event, rootEventId, userId) {
 }
 
 /**
- * 用 positional $ 更新 embedded user（唔 load／save 成份 Event）。
- * @param {{ $set?: object, $unset?: object }} ops - 欄位名唔使加 users.$ 前綴
+ * 更新 user 欄位：dual → Event.users.$ + EventUser；並 patch cache。
+ * @param {{ $set?: object, $unset?: object }} ops
  */
 async function updateEmbeddedUserFields(Event, eventId, userId, ops = {}) {
     const eid = toObjectId(eventId);
-    const uid = toObjectId(userId);
-    if (!eid || !uid) return null;
+    if (!eid) return null;
 
-    const update = {};
+    let meta = peekEventLean(eventId);
+    if (!meta) meta = await getEventLean(Event, eventId);
+
+    const result = await updateRsvpUserFields(Event, eventId, userId, ops, meta || { usersStorageMode: 'dual' });
     const setIn = ops.$set || {};
-    const unsetIn = ops.$unset || {};
-    const $set = {};
-    const $unset = {};
+    const unsetKeys = Object.keys(ops.$unset || {});
+    patchCachedUser(eventId, userId, setIn, unsetKeys);
 
-    for (const [key, val] of Object.entries(setIn)) {
-        $set[`users.$.${key}`] = val;
-    }
-    for (const key of Object.keys(unsetIn)) {
-        $unset[`users.$.${key}`] = '';
-    }
-    if (Object.keys($set).length) update.$set = $set;
-    if (Object.keys($unset).length) update.$unset = $unset;
-    if (!Object.keys(update).length) return { n: 0, nModified: 0 };
-
-    const result = await Event.updateOne({ _id: eid, 'users._id': uid }, update);
-    const patchFields = { ...setIn };
-    const unsetKeys = Object.keys(unsetIn);
-    patchCachedUser(eventId, userId, patchFields, unsetKeys);
-    return result;
+    // 兼容舊 caller 睇 matchedCount / n
+    const embedded = result && result.embeddedResult;
+    const col = result && result.colResult;
+    const matched =
+        (embedded && (embedded.matchedCount || embedded.n || 0)) ||
+        (col && (col.matchedCount || col.n || 0)) ||
+        0;
+    return {
+        ...(embedded || {}),
+        matchedCount: matched,
+        n: matched,
+        modifiedCount:
+            (embedded && (embedded.modifiedCount || embedded.nModified || 0)) ||
+            (col && (col.modifiedCount || col.nModified || 0)) ||
+            0,
+        _dual: result
+    };
 }
 
 /**
  * Find a user on root event, or on any linkedCheckInEventIds.
- * 需要 mongoose subdoc（舊 save 路徑／badge）先用；簽到請用 locate + updateEmbeddedUserFields。
- * @returns {Promise<{ event, user, sourceEventId: string, sourceEventName: string }|null>}
+ * dual：唔依賴 event.users.id（可能空）；用 EventUser + lean event meta。
  */
 async function findUserAcrossLinkedEvents(Event, rootEventId, userId) {
     const located = await locateUserAcrossLinkedEvents(Event, rootEventId, userId);
     if (!located) return null;
 
-    const event = await Event.findById(located.homeEventId);
+    // 優先 EventUser mongoose doc（畀仍用 .save 嘅舊路徑）
+    const colDoc = await EventUser.findById(userId);
+    if (colDoc && String(colDoc.eventId) === String(located.homeEventId)) {
+        const eventMeta = await Event.findById(located.homeEventId).select('-users -guestList');
+        return {
+            event: eventMeta,
+            user: colDoc,
+            sourceEventId: located.homeEventId,
+            sourceEventName: located.sourceEventName,
+            _fromEventUser: true
+        };
+    }
+
+    // embedded fallback：只喺 EventUser 未命中時先用
+    const event = await Event.findById(located.homeEventId).select('-guestList');
     if (!event) return null;
-    const user = event.users.id(userId);
+    const user = event.users && event.users.id ? event.users.id(userId) : null;
     if (!user) return null;
 
     writeCache(event._id, event);

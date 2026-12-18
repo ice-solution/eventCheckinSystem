@@ -1153,13 +1153,35 @@
             initCanvas();
         }
 
+        async function readJsonResponse(response) {
+            const ct = String(response.headers.get('content-type') || '');
+            if (!ct.includes('application/json')) {
+                const err = new Error('NON_JSON_RESPONSE');
+                err.status = response.status;
+                err.redirected = response.redirected;
+                throw err;
+            }
+            return response.json();
+        }
+
+        function handleBadgeApiAuthError(error, redirectUrl) {
+            if (error && (error.status === 401 || error.redirected || error.message === 'NON_JSON_RESPONSE')) {
+                alert('Session expired. Please log in again.');
+                const next = encodeURIComponent(window.location.pathname + window.location.search);
+                window.location.href = redirectUrl || ('/login?next=' + next);
+                return true;
+            }
+            return false;
+        }
+
         // 保存配置
         async function saveConfig() {
             try {
                 const response = await fetch(`/events/${eventId}/badges/config`, {
                     method: 'POST',
                     headers: {
-                        'Content-Type': 'application/json'
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json'
                     },
                     body: JSON.stringify({
                         badgeConfigId: currentBadgeConfigId,
@@ -1173,7 +1195,12 @@
                     })
                 });
 
-                const result = await response.json();
+                if (response.status === 401) {
+                    handleBadgeApiAuthError({ status: 401 });
+                    return false;
+                }
+
+                const result = await readJsonResponse(response);
                 if (response.ok) {
                     if (result.badgeConfig && result.badgeConfig.name) {
                         badgeConfig.name = result.badgeConfig.name;
@@ -1185,12 +1212,16 @@
                         );
                     }
                     alert(_BD.saveSuccess);
-                } else {
-                    alert(_BD.saveFailed + result.message);
+                    return true;
                 }
+                alert(_BD.saveFailed + (result.message || ''));
+                return false;
             } catch (error) {
                 console.error('Error saving config:', error);
-                alert(_BD.saveError);
+                if (!handleBadgeApiAuthError(error)) {
+                    alert(_BD.saveError);
+                }
+                return false;
             }
         }
 
@@ -1198,7 +1229,8 @@
         async function generateTestImage() {
             try {
                 // 先保存配置
-                await saveConfig();
+                const saved = await saveConfig();
+                if (!saved) return;
 
                 const selectedUserId = ($('#testUserSelect').val() || '').trim();
                 const payload = { badgeConfigId: currentBadgeConfigId };
@@ -1208,22 +1240,32 @@
 
                 const response = await fetch(`/events/${eventId}/badges/test-image`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json'
+                    },
                     body: JSON.stringify(payload)
                 });
 
-                const result = await response.json();
+                if (response.status === 401) {
+                    handleBadgeApiAuthError({ status: 401 });
+                    return;
+                }
+
+                const result = await readJsonResponse(response);
                 if (response.ok) {
                     // 顯示測試圖片
                     const preview = $('#testImagePreview');
                     preview.html(`<img src="${result.imageUrl}" alt="Test Badge" style="max-width: 100%;" />`);
                     alert(_BD.testImageSuccess);
                 } else {
-                    alert(_BD.testImageFailed + result.message);
+                    alert(_BD.testImageFailed + (result.message || ''));
                 }
             } catch (error) {
                 console.error('Error generating test image:', error);
-                alert(_BD.testImageError);
+                if (!handleBadgeApiAuthError(error)) {
+                    alert(_BD.testImageError);
+                }
             }
         }
 

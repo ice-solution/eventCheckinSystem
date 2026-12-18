@@ -205,7 +205,19 @@ const eventSchema = new mongoose.Schema({
      * 跨 event check-in：掃本活動 QR／名單時，亦會喺呢啲 linked event 搵 user
      * 並寫返其所屬 event 嘅 isCheckIn（例：主活動掛 V2，已發 V2 QR 唔使重發）。
      */
-    linkedCheckInEventIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Event' }]
+    linkedCheckInEventIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Event' }],
+    /**
+     * RSVP users 儲存模式（EventUser collection 遷移用）
+     * - embedded：只用 Event.users（舊）
+     * - dual：Event.users 同 eventusers collection 並存（遷移中／可 rollback）
+     * - collection：只用 eventusers（切換完成後）
+     */
+    usersStorageMode: {
+        type: String,
+        enum: ['embedded', 'dual', 'collection'],
+        default: 'embedded'
+    },
+    usersMigratedAt: { type: Date }
 });
 
 // 在保存之前更新 modified_at 字段

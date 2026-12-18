@@ -8,6 +8,7 @@ const {
 } = require('../utils/linkedCheckIn');
 const {
     getEventLean,
+    getEventMeta,
     patchCachedStationCheckInPush,
     patchCachedStationCheckInPull
 } = require('../utils/eventDocCache');
@@ -119,7 +120,7 @@ function countByStation(event) {
 exports.renderStationCheckinPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) return res.status(404).send('Event not found');
 
         const counts = countByStation(event);
@@ -179,7 +180,7 @@ function formatHkDateTime(value) {
 exports.renderStationDetailPage = async (req, res) => {
     const { eventId, stationId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).send('Event not found');
         const station = findStation(event, stationId);
         if (!station) return res.status(404).send('Station not found');
@@ -235,7 +236,7 @@ exports.exportStationCheckIns = async (req, res) => {
     const { eventId, stationId } = req.params;
     try {
         const XLSX = require('xlsx');
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -264,7 +265,7 @@ exports.exportAllStationCheckIns = async (req, res) => {
     const { eventId } = req.params;
     try {
         const XLSX = require('xlsx');
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
 
         const stations = (event.checkInStations || [])
@@ -650,7 +651,7 @@ exports.exportStationSectionListTemplate = async (req, res) => {
     const { eventId, stationId } = req.params;
     try {
         const XLSX = require('xlsx');
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -861,7 +862,7 @@ exports.removeUserFromStationList = async (req, res) => {
 exports.getStationSectionList = async (req, res) => {
     const { eventId, stationId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventLean(Event, eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -945,10 +946,12 @@ exports.getUserStationCheckIns = async (req, res) => {
     const { eventId, userId } = req.params;
     try {
         const event = await Event.findById(eventId).select({
-            users: 1,
             checkInStations: 1,
             stationCheckIns: 1,
             owner: 1,
+            name: 1,
+            linkedCheckInEventIds: 1,
+            usersStorageMode: 1,
         });
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const resolved = await resolveStationUser(event, userId);
