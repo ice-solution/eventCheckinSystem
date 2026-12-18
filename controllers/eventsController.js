@@ -32,7 +32,7 @@ const { assertPayloadMaxLength } = require('../utils/formFieldMaxLength');
 const { getCurrencyUpper, getCurrencyLower } = require('../utils/currency');
 const { buildFieldOptionIndex, resolveFieldDisplayValue } = require('../utils/formOptionLabel');
 const { findUserAcrossLinkedEvents, listUsersAcrossLinkedEvents, userToPlain } = require('../utils/linkedCheckIn');
-const { getEventLean, invalidate: invalidateEventDocCache, invalidateMany: invalidateEventDocCaches } = require('../utils/eventDocCache');
+const { getEventLean, writeCache: writeEventDocCache } = require('../utils/eventDocCache');
 const {
     registrationFingerprint,
     findRecentDuplicateUser,
@@ -1537,7 +1537,7 @@ exports.addUserToEvent = async (req, res) => {
             event.markModified('users');
 
             await event.save(); // 保存事件
-            invalidateEventDocCache(event._id);
+            writeEventDocCache(event._id, event);
 
             // 獲取新用戶的 _id
             const savedUser = event.users[event.users.length - 1];
@@ -2250,7 +2250,7 @@ exports.removeUserFromEvent = async (req, res) => {
         // 從用戶數組中移除用戶
         event.users.splice(userIndex, 1);
         await event.save(); // 保存事件
-        invalidateEventDocCache(eventId);
+        writeEventDocCache(eventId, event);
 
         res.status(200).json(event);
     } catch (error) {
@@ -2711,8 +2711,8 @@ exports.updateUser = async (req, res) => {
         userObject._sourceEventId = found.sourceEventId;
         userObject._sourceEventName = found.sourceEventName;
 
-        // 短期 cache：寫入後清主場 + home event
-        invalidateEventDocCaches([eventId, homeEventId, found.sourceEventId]);
+        // 短期 cache：用最新 home event 刷新（唔清，避免名單冷載）
+        writeEventDocCache(homeEventId, refreshedEvent);
         
         console.log('Updated user object after save:', JSON.stringify(userObject, null, 2));
         console.log('Updated fields:', updatedFields);

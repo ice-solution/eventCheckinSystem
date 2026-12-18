@@ -2,9 +2,12 @@
  * Short-term Event document cache (memory + disk JSON).
  * 活動期間減輕 Atlas 重複拉大 document（users[]）嘅延遲。
  *
+ * 無背景自動 renew：只喺下次 getEventLean／writeCache 時更新。
+ * 簽到後應 writeCache（用最新 doc），唔好只 invalidate（否則名單又要冷載 Atlas）。
+ *
  * ENV:
  *   EVENT_DOC_CACHE=false          關閉
- *   EVENT_DOC_CACHE_TTL_MS=120000  安全 TTL（預設 2 分鐘）
+ *   EVENT_DOC_CACHE_TTL_MS=600000  TTL（預設 10 分鐘）
  */
 const fs = require('fs');
 const path = require('path');
@@ -18,7 +21,7 @@ function enabled() {
 
 function ttlMs() {
     const n = Number(process.env.EVENT_DOC_CACHE_TTL_MS);
-    return Number.isFinite(n) && n > 0 ? n : 120000;
+    return Number.isFinite(n) && n > 0 ? n : 600000;
 }
 
 function filePath(eventId) {
@@ -61,15 +64,30 @@ function invalidateMany(eventIds) {
 }
 
 function writeCache(eventId, doc) {
+    if (eventId == null || !doc) return;
     const id = String(eventId);
     const now = Date.now();
-    mem.set(id, { at: now, doc });
+    const plain =
+        typeof doc.toObject === 'function'
+            ? doc.toObject({ minimize: false })
+            : doc;
+    mem.set(id, { at: now, doc: plain });
     try {
         fs.mkdirSync(CACHE_DIR, { recursive: true });
-        fs.writeFileSync(filePath(id), JSON.stringify(doc));
+        fs.writeFileSync(filePath(id), JSON.stringify(plain));
     } catch (err) {
         console.warn('[eventDocCache] disk write failed:', err.message);
     }
+}
+
+/** 只讀 mem／disk；未命中唔打 Mongo（畀 linked 搜尋跳過用） */
+function peekEventLean(eventId) {
+    if (!enabled() || eventId == null || eventId === '') return null;
+    const id = String(eventId);
+    const now = Date.now();
+    const hit = mem.get(id);
+    if (hit && now - hit.at < ttlMs()) return hit.doc;
+    return readDiskIfFresh(id);
 }
 
 function readDiskIfFresh(eventId) {
@@ -113,8 +131,10 @@ async function getEventLean(Event, eventId) {
 module.exports = {
     enabled,
     getEventLean,
+    peekEventLean,
     invalidate,
     invalidateMany,
     writeCache,
-    CACHE_DIR
+    CACHE_DIR,
+    ttlMs
 };

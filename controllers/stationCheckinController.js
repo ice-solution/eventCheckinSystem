@@ -1,7 +1,7 @@
 const Event = require('../model/Event');
 const mongoose = require('mongoose');
 const { findUserAcrossLinkedEvents } = require('../utils/linkedCheckIn');
-const { invalidateMany: invalidateEventDocCaches } = require('../utils/eventDocCache');
+const { writeCache: writeEventDocCache } = require('../utils/eventDocCache');
 
 function operatorName(req) {
     if (req.session && req.session.user && req.session.user.username) {
@@ -439,7 +439,11 @@ async function performStationCheckIn(event, stationId, userId, checkedInBy) {
         event.markModified('users');
     }
     await event.save();
-    invalidateEventDocCaches([event._id, homeEvent._id]);
+    // 刷新 cache（唔清），簽到狀態即時正確、名單唔使重新拉 Atlas
+    writeEventDocCache(event._id, event);
+    if (String(homeEvent._id) !== String(event._id)) {
+        writeEventDocCache(homeEvent._id, homeEvent);
+    }
 
     const saved = event.stationCheckIns[event.stationCheckIns.length - 1];
     return {

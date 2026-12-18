@@ -5,7 +5,12 @@
 
 const mongoose = require('mongoose');
 const { resolveUserDisplayName } = require('./userDisplayName');
-const { getEventLean } = require('./eventDocCache');
+const { getEventLean, peekEventLean, writeCache } = require('./eventDocCache');
+
+function leanHasUser(leanDoc, userId) {
+    const uid = String(userId);
+    return ((leanDoc && leanDoc.users) || []).some((u) => u && String(u._id) === uid);
+}
 
 function toObjectId(id) {
     if (!id) return null;
@@ -58,6 +63,7 @@ function getLinkedEventIdStrings(rootEvent) {
 
 /**
  * Find a user on root event, or on any linkedCheckInEventIds.
+ * 盡量用 cache 判斷 user 喺邊個 event，之後只 Event.findById 嗰一個（簽到寫入要 mongoose doc）。
  * @returns {Promise<{ event, user, sourceEventId: string, sourceEventName: string }|null>}
  */
 async function findUserAcrossLinkedEvents(Event, rootEventId, userId) {
@@ -65,35 +71,50 @@ async function findUserAcrossLinkedEvents(Event, rootEventId, userId) {
     const userOid = toObjectId(userId);
     if (!rootOid || !userOid) return null;
 
-    const rootEvent = await Event.findById(rootOid);
-    if (!rootEvent) return null;
+    // 用 lean cache 定位 home event（命中就唔使逐個 linked 拉 Atlas）
+    const rootLean = await getEventLean(Event, rootOid);
+    if (!rootLean) return null;
 
-    const local = rootEvent.users.id(userOid);
-    if (local) {
-        return {
-            event: rootEvent,
-            user: local,
-            sourceEventId: String(rootEvent._id),
-            sourceEventName: rootEvent.name || ''
-        };
-    }
+    let homeEventId = null;
+    let sourceEventName = '';
 
-    const linkedIds = getLinkedEventIdStrings(rootEvent);
-    for (const lid of linkedIds) {
-        if (lid === String(rootEvent._id)) continue;
-        const linkedEvent = await Event.findById(lid);
-        if (!linkedEvent) continue;
-        const linkedUser = linkedEvent.users.id(userOid);
-        if (linkedUser) {
-            return {
-                event: linkedEvent,
-                user: linkedUser,
-                sourceEventId: String(linkedEvent._id),
-                sourceEventName: linkedEvent.name || ''
-            };
+    if (leanHasUser(rootLean, userOid)) {
+        homeEventId = String(rootLean._id);
+        sourceEventName = rootLean.name || '';
+    } else {
+        for (const lid of getLinkedEventIdStrings(rootLean)) {
+            if (lid === String(rootLean._id)) continue;
+            // 有暖 cache 先 peek；未命中先 getEventLean（會打 Mongo 並寫 cache）
+            let linkedLean = peekEventLean(lid);
+            if (!linkedLean) {
+                linkedLean = await getEventLean(Event, lid);
+            }
+            if (!linkedLean) continue;
+            if (leanHasUser(linkedLean, userOid)) {
+                homeEventId = String(linkedLean._id);
+                sourceEventName = linkedLean.name || '';
+                break;
+            }
         }
     }
-    return null;
+
+    if (!homeEventId) return null;
+
+    // 只拉 user 所屬嗰份 Event 做 save
+    const event = await Event.findById(homeEventId);
+    if (!event) return null;
+    const user = event.users.id(userOid);
+    if (!user) return null;
+
+    // 剛拉過嘅 mongoose doc 寫返 cache，延長暖機
+    writeCache(event._id, event);
+
+    return {
+        event,
+        user,
+        sourceEventId: homeEventId,
+        sourceEventName
+    };
 }
 
 /**
