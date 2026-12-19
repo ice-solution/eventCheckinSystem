@@ -1098,14 +1098,15 @@ exports.getEventUsersByEventID = async (req, res) => {
         }
 
         // 短期 cache：避免每次開賓客頁都從 Atlas 拉 ~1MB+ document（可 10s+）
-        const event = await getEventLean(Event, eventId);
+        const FormConfig = require('../model/FormConfig');
+        const [event, formConfigDoc] = await Promise.all([
+            getEventLean(Event, eventId),
+            FormConfig.findOne({ eventId: eventId }),
+        ]);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
-        
-        // 獲取表單配置
-        const FormConfig = require('../model/FormConfig');
-        let formConfig = await FormConfig.findOne({ eventId: eventId });
+        let formConfig = formConfigDoc;
         
         // 如果沒有配置，使用預設配置
         if (!formConfig) {

@@ -30,57 +30,186 @@ try {
     console.warn('Please install canvas: npm install canvas');
 }
 
-// 渲染 badges 設計頁面
+const TEST_USER_SELECT_FIELDS = [
+    '_id',
+    'email',
+    'name',
+    'company',
+    'chinesesurname',
+    'chinesegivenname',
+    'englishsurname',
+    'englishgivenname',
+    'badgeConfigId',
+].join(' ');
+
+function buildBadgeNameMaps(badgeConfigs) {
+    const badgeNameById = {};
+    let defaultBadgeId = '';
+    (badgeConfigs || []).forEach((b) => {
+        const id = String(b._id);
+        badgeNameById[id] = b.name || 'Badge';
+        if (b.isDefault) defaultBadgeId = id;
+    });
+    if (!defaultBadgeId && badgeConfigs && badgeConfigs[0]) {
+        defaultBadgeId = String(badgeConfigs[0]._id);
+    }
+    return { badgeNameById, defaultBadgeId };
+}
+
+function mapUserToBadgeTestUser(user, badgeNameById, defaultBadgeId) {
+    const obj = user && user.toObject ? user.toObject({ minimize: false }) : (user || {});
+    const name = resolveUserDisplayName(obj) || '';
+    const email = (obj.email && String(obj.email).trim()) || '';
+    const company = (obj.company && String(obj.company).trim()) || '';
+    const label = [name, email, company].filter(Boolean).join(' · ') || String(obj._id);
+    const assignedId = obj.badgeConfigId ? String(obj.badgeConfigId) : '';
+    const effectiveId = assignedId && badgeNameById[assignedId] ? assignedId : defaultBadgeId;
+    const templateName = (effectiveId && badgeNameById[effectiveId]) || 'Default';
+    const isCustom = !!(assignedId && badgeNameById[assignedId]);
+    return {
+        id: String(obj._id),
+        label,
+        badgeConfigId: assignedId,
+        effectiveBadgeConfigId: effectiveId || '',
+        templateName,
+        isCustom,
+    };
+}
+
+function escapeRegex(s) {
+    return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function queryBadgeTestUsers(eventId, eventMeta, { q = '', limit = 40, badgeConfigId = '' } = {}) {
+    const eid = mongoose.Types.ObjectId.isValid(String(eventId))
+        ? new mongoose.Types.ObjectId(String(eventId))
+        : null;
+    if (!eid) return { users: [], total: 0 };
+
+    const mode = storageModeOf(eventMeta || {});
+    const lim = Math.min(100, Math.max(1, Number(limit) || 40));
+    const queryText = String(q || '').trim();
+    const tid = String(badgeConfigId || '').trim();
+
+    const badgeConfigs = await ensureEventBadgeConfigs(eventId);
+    const { badgeNameById, defaultBadgeId } = buildBadgeNameMaps(badgeConfigs);
+
+    const filter = { eventId: eid, listType: 'rsvp' };
+    if (tid) {
+        const isDefault = tid === String(defaultBadgeId);
+        const tidOid = mongoose.Types.ObjectId.isValid(tid) ? new mongoose.Types.ObjectId(tid) : null;
+        if (isDefault) {
+            filter.$or = [
+                { badgeConfigId: { $exists: false } },
+                { badgeConfigId: null },
+                { badgeConfigId: '' },
+                ...(tidOid ? [{ badgeConfigId: tidOid }, { badgeConfigId: tid }] : [{ badgeConfigId: tid }]),
+            ];
+        } else if (tidOid) {
+            filter.badgeConfigId = { $in: [tidOid, tid] };
+        } else {
+            filter.badgeConfigId = tid;
+        }
+    }
+
+    if (queryText) {
+        const rx = new RegExp(escapeRegex(queryText), 'i');
+        const textOr = [
+            { email: rx },
+            { name: rx },
+            { company: rx },
+            { chinesesurname: rx },
+            { chinesegivenname: rx },
+            { englishsurname: rx },
+            { englishgivenname: rx },
+        ];
+        if (filter.$or) {
+            // badgeConfig filter + text → $and
+            filter.$and = [{ $or: filter.$or }, { $or: textOr }];
+            delete filter.$or;
+        } else {
+            filter.$or = textOr;
+        }
+    }
+
+    // collection／dual：走 EventUser；embedded：從 Event.users 記憶體篩
+    if (mode === 'collection' || mode === 'dual') {
+        const [total, rows] = await Promise.all([
+            EventUser.countDocuments(filter),
+            EventUser.find(filter)
+                .select(TEST_USER_SELECT_FIELDS)
+                .sort({ create_at: -1 })
+                .limit(lim)
+                .lean(),
+        ]);
+        return {
+            users: rows.map((u) => mapUserToBadgeTestUser(u, badgeNameById, defaultBadgeId)),
+            total,
+            defaultBadgeId,
+            badgeNameById,
+        };
+    }
+
+    const full = await Event.findById(eid).select('users').lean();
+    let users = (full && full.users) || [];
+    if (tid) {
+        const isDefault = tid === String(defaultBadgeId);
+        users = users.filter((u) => {
+            const assigned = u && u.badgeConfigId ? String(u.badgeConfigId) : '';
+            if (isDefault) return !assigned || assigned === tid;
+            return assigned === tid;
+        });
+    }
+    if (queryText) {
+        const qLower = queryText.toLowerCase();
+        users = users.filter((u) => {
+            const blob = [
+                u.email, u.name, u.company,
+                u.chinesesurname, u.chinesegivenname,
+                u.englishsurname, u.englishgivenname,
+            ].map((x) => String(x || '').toLowerCase()).join(' ');
+            return blob.includes(qLower);
+        });
+    }
+    const total = users.length;
+    users = users.slice(0, lim);
+    return {
+        users: users.map((u) => mapUserToBadgeTestUser(u, badgeNameById, defaultBadgeId)),
+        total,
+        defaultBadgeId,
+        badgeNameById,
+    };
+}
+
+/** Badge 頁只需極少 Event 欄；避免 getEventMeta 連 stationCheckIns（可 200KB+）一齊拉 */
+async function loadBadgePageEventMeta(eventId) {
+    return Event.findById(eventId)
+        .select('name usersStorageMode linkedCheckInEventIds')
+        .lean();
+}
+
+// 渲染 badges 設計頁面（唔再一次過 dump 全部 RSVP；test users 改 AJAX）
 exports.renderBadgeDesignPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await getEventMeta(Event, eventId);
+        const event = await loadBadgePageEventMeta(eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
-        
-        // 獲取表單配置
-        const formConfig = await FormConfig.findOne({ eventId });
-        
+
+        const formConfig = await FormConfig.findOne({ eventId })
+            .select('sections defaultLanguage')
+            .lean();
+
         const badgeConfigs = await ensureEventBadgeConfigs(eventId);
         const requestedId = (req.query && req.query.badgeConfigId) || '';
         const badgeConfig = await resolveBadgeConfig(eventId, requestedId);
-        
+
         const badgeConfigSummaries = badgeConfigs.map((b) => ({
             _id: String(b._id),
             name: b.name || 'Badge',
             isDefault: !!b.isDefault,
         }));
-        const badgeNameById = {};
-        let defaultBadgeId = '';
-        badgeConfigSummaries.forEach((b) => {
-            badgeNameById[b._id] = b.name;
-            if (b.isDefault) defaultBadgeId = b._id;
-        });
-        if (!defaultBadgeId && badgeConfigSummaries[0]) {
-            defaultBadgeId = badgeConfigSummaries[0]._id;
-        }
-
-        const rsvpUsers = await getRsvpUsers(Event, eventId, event);
-        const testUsers = (rsvpUsers || []).map((u) => {
-            const obj = u.toObject ? u.toObject({ minimize: false }) : u;
-            const name = resolveUserDisplayName(obj) || '';
-            const email = (obj.email && String(obj.email).trim()) || '';
-            const company = (obj.company && String(obj.company).trim()) || '';
-            const label = [name, email, company].filter(Boolean).join(' · ') || String(obj._id);
-            const assignedId = obj.badgeConfigId ? String(obj.badgeConfigId) : '';
-            const effectiveId = assignedId && badgeNameById[assignedId] ? assignedId : defaultBadgeId;
-            const templateName = (effectiveId && badgeNameById[effectiveId]) || 'Default';
-            const isCustom = !!(assignedId && badgeNameById[assignedId]);
-            return {
-                id: String(obj._id),
-                label,
-                badgeConfigId: assignedId,
-                effectiveBadgeConfigId: effectiveId || '',
-                templateName,
-                isCustom,
-            };
-        });
 
         res.render('admin/badge_design', {
             eventId,
@@ -91,11 +220,36 @@ exports.renderBadgeDesignPage = async (req, res) => {
             badgeFonts: getBadgeFontCatalog(),
             defaultBadgeFont: getDefaultBadgeFontFamily(),
             avantGardeFontUrl: getBadgeFontCssUrl('ITC Avant Garde Gothic Demi'),
-            testUsers,
+            // 初始空；前端 /badges/test-users 懶載入
+            testUsers: [],
         });
     } catch (error) {
         console.error('Error rendering badge design page:', error);
         res.status(500).json({ message: 'Server error' });
+    }
+};
+
+/** 搜尋／懶載入 badge 測試用戶（只回需要欄位，預設 40 筆） */
+exports.searchBadgeTestUsers = async (req, res) => {
+    const { eventId } = req.params;
+    try {
+        const event = await loadBadgePageEventMeta(eventId);
+        if (!event) {
+            return res.status(404).json({ message: 'Event not found' });
+        }
+        const result = await queryBadgeTestUsers(eventId, event, {
+            q: req.query && req.query.q,
+            limit: req.query && req.query.limit,
+            badgeConfigId: req.query && req.query.badgeConfigId,
+        });
+        res.json({
+            users: result.users,
+            total: result.total,
+            defaultBadgeId: result.defaultBadgeId || '',
+        });
+    } catch (error) {
+        console.error('Error searching badge test users:', error);
+        res.status(500).json({ message: 'Error searching test users' });
     }
 };
 

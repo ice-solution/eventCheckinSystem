@@ -1796,15 +1796,9 @@
                                             <td>
                                                 <div class="user-action-buttons">
                                                     <div class="qrcode-container">
-                                                        <button type="button" class="btn btn-sm btn-info qrcode-btn" data-user-id="<%= user._id %>" title="<%= t('users.downloadQrCodeBtn') %>">
+                                                        <button type="button" class="btn btn-sm btn-info qrcode-btn" data-user-id="<%= user._id %>" data-user-name="<%= user.name || user.email || '' %>" title="<%= t('users.downloadQrCodeBtn') %>">
                                                             <i class="fa fa-qrcode"></i>
                                                         </button>
-                                                        <div class="qrcode-popup">
-                                                            <img src="https://api.qrserver.com/v1/create-qr-code/?data=<%= user._id %>&size=200x200" alt="QR Code" class="qrcode-image" id="qrcode-<%= user._id %>">
-                                                            <button type="button" class="btn btn-primary btn-sm qrcode-download-btn" data-user-id="<%= user._id %>" data-user-name="<%= user.name || user.email %>">
-                                                                <i class="fa fa-download"></i> <%= t('users.downloadQrCodeBtn') %>
-                                                            </button>
-                                                        </div>
                                                     </div>
                                                     <button type="button" class="btn btn-sm btn-primary resend-email-btn" data-_id="<%= user._id %>" data-user-name="<%= user.name || '' %>" data-user-email="<%= user.email || '' %>">
                                                         <i class="fa fa-envelope mr-1"></i> <%= t('users.resendDropdown') %>
@@ -2153,36 +2147,13 @@ const _US = {
             return;
         }
         
-        // Store all user IDs for select all functionality
+        // 全選用：由已渲染列收集，唔再 SSR dump 全部 id
         const allUserIds = [];
-        <% event.users.forEach(user => { %>
-            allUserIds.push('<%= user._id %>');
-        <% }); %>
-
-        // 每位賓客嘅全域搜尋索引（所有純量欄位，唔限可見 column）
+        $('#usersTable tbody tr[data-id]').each(function() {
+            allUserIds.push(String($(this).attr('data-id')));
+        });
+        // 全域搜尋改用欄位文字（唔再為每位賓客 dump 隱藏欄 blob，可慳 ~1MB HTML）
         const globalSearchBlobsById = {};
-        <% event.users.forEach(user => {
-            const userRow = user && typeof user.toObject === 'function' ? user.toObject({ minimize: false }) : user;
-            const parts = [];
-            if (userRow && typeof userRow === 'object') {
-                Object.keys(userRow).forEach(function(k) {
-                    const v = userRow[k];
-                    if (v == null) return;
-                    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-                        parts.push(String(v));
-                    } else if (Array.isArray(v)) {
-                        v.forEach(function(item) {
-                            if (item != null && (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')) {
-                                parts.push(String(item));
-                            }
-                        });
-                    }
-                });
-            }
-            const blob = parts.join('\u001e').toLowerCase();
-        %>
-        globalSearchBlobsById['<%= user._id %>'] = <%- JSON.stringify(blob) %>;
-        <% }); %>
 
         // Global set to track selected user IDs across all pages
         const selectedUserIds = new Set();
@@ -3795,11 +3766,7 @@ const _US = {
                     const userNameForQR = userData.name || userData.email || 'user';
                     const actionsHtml = '<div class="user-action-buttons">' +
                         '<div class="qrcode-container">' +
-                        '<button type="button" class="btn btn-sm btn-info qrcode-btn" data-user-id="' + response._id + '" title="' + _US.viewQrCode + '"><i class="fa fa-qrcode"></i></button>' +
-                        '<div class="qrcode-popup">' +
-                        '<img src="https://api.qrserver.com/v1/create-qr-code/?data=' + response._id + '&size=200x200" alt="QR Code" class="qrcode-image" id="qrcode-' + response._id + '">' +
-                        '<button type="button" class="btn btn-primary btn-sm qrcode-download-btn" data-user-id="' + response._id + '" data-user-name="' + escCell(userNameForQR) + '"><i class="fa fa-download"></i> ' + _US.downloadQrCodeBtn + '</button>' +
-                        '</div>' +
+                        '<button type="button" class="btn btn-sm btn-info qrcode-btn" data-user-id="' + response._id + '" data-user-name="' + escCell(userNameForQR) + '" title="' + _US.viewQrCode + '"><i class="fa fa-qrcode"></i></button>' +
                         '</div>' +
                         '<button type="button" class="btn btn-sm btn-primary resend-email-btn" data-_id="' + response._id + '" data-user-name="' + escCell(userData.name || '') + '" data-user-email="' + escCell(userData.email || '') + '"><i class="fa fa-envelope mr-1"></i> ' + _US.resendDropdown + '</button>' +
                         '<button class="btn btn-delete-x delete-user" data-_id="' + response._id + '" title="' + _US.deleteBtn + '">✕</button>' +
@@ -3885,11 +3852,28 @@ const _US = {
             });
         });
 
+        // 共用一個 QR popup，唔再為每行 SSR 一份（1541 行可慳大量 HTML）
+        if (!$('#sharedQrcodePopup').length) {
+            $('body').append(
+                '<div id="sharedQrcodePopup" class="qrcode-popup" style="display:none;">' +
+                    '<img src="" alt="QR Code" class="qrcode-image" id="sharedQrcodeImg">' +
+                    '<button type="button" class="btn btn-primary btn-sm qrcode-download-btn" id="sharedQrcodeDownloadBtn">' +
+                        '<i class="fa fa-download"></i> ' + (_US.downloadQrCodeBtn || 'Download QR Code') +
+                    '</button>' +
+                '</div>'
+            );
+        }
+
         // QR Code hover 顯示功能（使用 mouseenter/mouseleave 確保穩定性）
         // 計算並更新 QR code popup 位置
         function updateQRCodePopupPosition($container) {
-            const $popup = $container.find('.qrcode-popup');
-            if (!$popup.length) return;
+            const userId = $container.find('.qrcode-btn').data('user-id');
+            const userName = $container.find('.qrcode-btn').data('user-name') || 'user';
+            if (!userId) return;
+            const $popup = $('#sharedQrcodePopup');
+            $('#sharedQrcodeImg').attr('src', 'https://api.qrserver.com/v1/create-qr-code/?data=' + encodeURIComponent(userId) + '&size=200x200');
+            $('#sharedQrcodeDownloadBtn').attr('data-user-id', userId).attr('data-user-name', userName);
+            $container.data('qr-popup-open', true);
             
             const containerOffset = $container.offset();
             const containerWidth = $container.outerWidth();
@@ -3976,22 +3960,20 @@ const _US = {
         $(window).on('scroll', function() {
             clearTimeout(scrollTimeout);
             scrollTimeout = setTimeout(function() {
-                $('.qrcode-popup:visible').each(function() {
-                    const $container = $(this).closest('.qrcode-container');
-                    if ($container.length) {
-                        updateQRCodePopupPosition($container);
-                    }
-                });
+                const $open = $('.qrcode-container').filter(function() { return $(this).data('qr-popup-open'); });
+                if ($open.length) updateQRCodePopupPosition($open.first());
             }, 10); // 稍微延遲以提升性能
         });
         
         $(document).on('mouseleave', '.qrcode-container', function(e) {
             e.stopPropagation();
-            const $popup = $(this).find('.qrcode-popup');
+            const $popup = $('#sharedQrcodePopup');
+            const $container = $(this);
             // 稍微延遲隱藏，以便用戶可以移動到 popup
             setTimeout(function() {
                 if (!$popup.is(':hover')) {
                     $popup.css('display', 'none');
+                    $container.data('qr-popup-open', false);
                 }
             }, 200);
         });
@@ -4003,6 +3985,7 @@ const _US = {
         $(document).on('mouseleave', '.qrcode-popup', function(e) {
             e.stopPropagation();
             $(this).css('display', 'none');
+            $('.qrcode-container').data('qr-popup-open', false);
         });
 
         // QR Code 下載功能

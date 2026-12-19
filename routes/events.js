@@ -196,6 +196,7 @@ router.post('/:eventId/badges/configs', badgeController.createBadgeConfig);
 router.post('/:eventId/badges/configs/duplicate', badgeController.duplicateBadgeConfig);
 router.post('/:eventId/badges/configs/set-default', badgeController.setDefaultBadgeConfigHandler);
 router.delete('/:eventId/badges/configs/:badgeConfigId', badgeController.deleteBadgeConfig);
+router.get('/:eventId/badges/test-users', badgeController.searchBadgeTestUsers); // 懶載入／搜尋測試用戶
 router.post('/:eventId/badges/test-image', badgeController.generateTestImage); // 生成測試圖片
 router.get('/:eventId/badges/:userId/image', badgeController.generateBadgeImage); // 生成實際 badge 圖片
 

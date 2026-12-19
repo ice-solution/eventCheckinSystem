@@ -24,6 +24,14 @@ function ttlMs() {
     return Number.isFinite(n) && n > 0 ? n : 600000;
 }
 
+/** 過期後仍可先用舊 cache，背景再 refresh（預設 24h） */
+function staleMaxMs() {
+    const n = Number(process.env.EVENT_DOC_CACHE_STALE_MS);
+    return Number.isFinite(n) && n > 0 ? n : 86400000;
+}
+
+const refreshInFlight = new Map();
+
 function filePath(eventId) {
     return path.join(CACHE_DIR, `${String(eventId)}.json`);
 }
@@ -90,17 +98,39 @@ function peekEventLean(eventId) {
     return readDiskIfFresh(id);
 }
 
-function readDiskIfFresh(eventId) {
+function readDisk(eventId, { allowStale = false } = {}) {
     const id = String(eventId);
     try {
         const st = fs.statSync(filePath(id));
-        if (Date.now() - st.mtimeMs > ttlMs()) return null;
+        const age = Date.now() - st.mtimeMs;
+        if (age > ttlMs() && !(allowStale && age <= staleMaxMs())) return null;
         const doc = JSON.parse(fs.readFileSync(filePath(id), 'utf8'));
-        mem.set(id, { at: Date.now(), doc });
+        mem.set(id, { at: Date.now() - Math.min(age, ttlMs()), doc, stale: age > ttlMs() });
         return doc;
     } catch (_) {
         return null;
     }
+}
+
+function readDiskIfFresh(eventId) {
+    return readDisk(eventId, { allowStale: false });
+}
+
+function scheduleRefresh(Event, eventId) {
+    const id = String(eventId);
+    if (refreshInFlight.has(id)) return;
+    const { loadEventLeanWithUsers } = require('./eventUsers');
+    const p = loadEventLeanWithUsers(Event, id)
+        .then((doc) => {
+            if (doc) writeCache(id, doc);
+        })
+        .catch((err) => {
+            console.warn('[eventDocCache] background refresh failed:', err && err.message);
+        })
+        .finally(() => {
+            refreshInFlight.delete(id);
+        });
+    refreshInFlight.set(id, p);
 }
 
 /**
@@ -135,6 +165,13 @@ async function getEventLean(Event, eventId) {
 
     const fromDisk = readDiskIfFresh(id);
     if (fromDisk) return fromDisk;
+
+    // 過期 cache：先回舊資料，背景更新（避免 list → 賓客頁每次冷載 Atlas 十秒級）
+    const stale = readDisk(id, { allowStale: true });
+    if (stale) {
+        scheduleRefresh(Event, id);
+        return stale;
+    }
 
     const doc = await loadEventLeanWithUsers(Event, id);
     if (doc) writeCache(id, doc);

@@ -1396,7 +1396,11 @@
             window.location.href = '/events/' + eventId + '/badges' + q;
         }
 
-        const testUsersData = <%- JSON.stringify(typeof testUsers !== 'undefined' && testUsers ? testUsers : []) %>;
+        // 懶載入：唔再 SSR dump 全部 RSVP（千人會令 HTML 1MB+／十秒級）
+        let testUsersData = <%- JSON.stringify(typeof testUsers !== 'undefined' && testUsers ? testUsers : []) %>;
+        let testUsersTotal = 0;
+        let testUsersFetchSeq = 0;
+        let testUsersDebounceTimer = null;
         const badgeConfigsData = <%- JSON.stringify(typeof badgeConfigs !== 'undefined' && badgeConfigs ? badgeConfigs : []) %>;
         let suppressUserTemplateChange = false;
 
@@ -1412,6 +1416,30 @@
             }
             const hit = badgeConfigsData.find(function (b) { return String(b._id) === String(id); });
             return hit ? hit.name : _BD.templateDefaultLabel;
+        }
+
+        async function fetchTestUsers(opts) {
+            const options = opts || {};
+            const q = String(options.q || '').trim();
+            const onlyCurrent = !!options.onlyCurrent;
+            const limit = options.limit || 40;
+            const seq = ++testUsersFetchSeq;
+            const params = new URLSearchParams();
+            params.set('limit', String(limit));
+            if (q) params.set('q', q);
+            if (onlyCurrent && currentBadgeConfigId) {
+                params.set('badgeConfigId', currentBadgeConfigId);
+            }
+            const res = await fetch('/events/' + eventId + '/badges/test-users?' + params.toString(), {
+                headers: { 'Accept': 'application/json' }
+            });
+            if (!res.ok) throw new Error('test-users ' + res.status);
+            const data = await res.json();
+            if (seq !== testUsersFetchSeq) return null; // 過期回應
+            testUsersData = Array.isArray(data.users) ? data.users : [];
+            testUsersTotal = Number(data.total) || testUsersData.length;
+            testUsersData.forEach(refreshUserEffectiveMeta);
+            return data;
         }
 
         function formatTestUserOptionLabel(u) {
@@ -1456,86 +1484,92 @@
             refreshCurrentTemplateUsersBox();
         }
 
-        function refreshCurrentTemplateUsersBox() {
-            const tid = String(currentBadgeConfigId || '');
-            const tName = templateNameById(tid);
-            const onThis = testUsersData.filter(function (u) {
-                const effective = u.effectiveBadgeConfigId || u.badgeConfigId || getDefaultBadgeId();
-                // 指定用呢套，或者（呢套係 default 且 user 冇指定）
-                if (u.badgeConfigId) return String(u.badgeConfigId) === tid;
-                return String(getDefaultBadgeId()) === tid;
-            });
-            const explicit = testUsersData.filter(function (u) {
-                return u.badgeConfigId && String(u.badgeConfigId) === tid;
-            });
-            const title = String(_BD.currentTemplateUsersTitle || '')
-                .replace('{name}', tName)
-                .replace('{count}', String(onThis.length));
-            $('#currentTemplateUsersTitle').text(title + ' ');
-            if (!explicit.length && String(getDefaultBadgeId()) === tid) {
-                $('#currentTemplateUsersList').text(
-                    onThis.slice(0, 12).map(function (u) { return u.label; }).join('；')
-                    + (onThis.length > 12 ? '…' : '')
-                );
-            } else if (!explicit.length) {
-                $('#currentTemplateUsersList').text(_BD.currentTemplateUsersEmpty || '');
-            } else {
-                $('#currentTemplateUsersList').text(
-                    explicit.map(function (u) { return u.label; }).join('；')
-                    + (explicit.length !== onThis.length ? ' (+' + (onThis.length - explicit.length) + ' default)' : '')
-                );
-            }
-        }
-
-        function filterTestUserOptions(q) {
-            const query = String(q || '').trim().toLowerCase();
-            const onlyCurrent = $('#filterUsersOnCurrentTemplate').is(':checked');
-            const tid = String(currentBadgeConfigId || '');
+        function renderTestUserSelect(keepSelectedId) {
             const $sel = $('#testUserSelect');
-            const selected = $sel.val();
+            const selected = keepSelectedId != null ? keepSelectedId : $sel.val();
             $sel.empty();
             if (!testUsersData.length) {
                 $sel.append($('<option></option>').val('').text('<%= t("badge_design.testUserSample") %>'));
                 syncUserTemplateSelectFromTestUser();
                 return;
             }
-            let matched = testUsersData.slice();
-            if (onlyCurrent) {
-                matched = matched.filter(function (u) {
-                    if (u.badgeConfigId) return String(u.badgeConfigId) === tid;
-                    return String(getDefaultBadgeId()) === tid;
-                });
+            testUsersData.forEach(function (u) {
+                $sel.append(
+                    $('<option></option>')
+                        .val(u.id)
+                        .attr('data-badge-config-id', u.badgeConfigId || '')
+                        .attr('data-effective-badge-config-id', u.effectiveBadgeConfigId || '')
+                        .attr('data-template-name', u.templateName || '')
+                        .attr('data-label', u.label || '')
+                        .text(formatTestUserOptionLabel(u))
+                );
+            });
+            if (testUsersTotal > testUsersData.length) {
+                $sel.append(
+                    $('<option></option>')
+                        .val('')
+                        .prop('disabled', true)
+                        .text('… +' + (testUsersTotal - testUsersData.length) + ' (search to find more)')
+                );
             }
-            if (query) {
-                matched = matched.filter(function (u) {
-                    const hay = (u.label || '') + ' ' + (u.templateName || '');
-                    return hay.toLowerCase().indexOf(query) !== -1;
-                });
-            }
-            if (!matched.length) {
-                $sel.append($('<option></option>').val('').text('—'));
-            } else {
-                matched.forEach(function (u) {
-                    $sel.append(
-                        $('<option></option>')
-                            .val(u.id)
-                            .attr('data-badge-config-id', u.badgeConfigId || '')
-                            .attr('data-effective-badge-config-id', u.effectiveBadgeConfigId || '')
-                            .attr('data-template-name', u.templateName || '')
-                            .attr('data-label', u.label || '')
-                            .text(formatTestUserOptionLabel(u))
-                    );
-                });
-                if (matched.some(function (u) { return String(u.id) === String(selected); })) {
-                    $sel.val(selected);
-                }
+            if (selected && testUsersData.some(function (u) { return String(u.id) === String(selected); })) {
+                $sel.val(selected);
             }
             syncUserTemplateSelectFromTestUser();
         }
 
-        $('#testUserFilter').on('input', function () {
-            filterTestUserOptions($(this).val());
-        });
+        async function refreshCurrentTemplateUsersBox() {
+            const tid = String(currentBadgeConfigId || '');
+            const tName = templateNameById(tid);
+            try {
+                const params = new URLSearchParams();
+                params.set('limit', '12');
+                params.set('badgeConfigId', tid);
+                const res = await fetch('/events/' + eventId + '/badges/test-users?' + params.toString(), {
+                    headers: { 'Accept': 'application/json' }
+                });
+                if (!res.ok) throw new Error('summary ' + res.status);
+                const data = await res.json();
+                const list = Array.isArray(data.users) ? data.users : [];
+                const total = Number(data.total) || list.length;
+                const title = String(_BD.currentTemplateUsersTitle || '')
+                    .replace('{name}', tName)
+                    .replace('{count}', String(total));
+                $('#currentTemplateUsersTitle').text(title + ' ');
+                if (!list.length) {
+                    $('#currentTemplateUsersList').text(_BD.currentTemplateUsersEmpty || '');
+                } else {
+                    $('#currentTemplateUsersList').text(
+                        list.map(function (u) { return u.label; }).join('；')
+                        + (total > list.length ? '…' : '')
+                    );
+                }
+            } catch (e) {
+                $('#currentTemplateUsersTitle').text(tName + ' ');
+                $('#currentTemplateUsersList').text('');
+            }
+        }
+
+        async function filterTestUserOptions(q) {
+            const query = String(q || '').trim();
+            const onlyCurrent = $('#filterUsersOnCurrentTemplate').is(':checked');
+            const selected = $('#testUserSelect').val();
+            try {
+                await fetchTestUsers({ q: query, onlyCurrent: onlyCurrent, limit: 40 });
+                renderTestUserSelect(selected);
+            } catch (e) {
+                console.error('filterTestUserOptions', e);
+            }
+        }
+
+        function scheduleFilterTestUsers() {
+            clearTimeout(testUsersDebounceTimer);
+            testUsersDebounceTimer = setTimeout(function () {
+                filterTestUserOptions($('#testUserFilter').val());
+            }, 250);
+        }
+
+        $('#testUserFilter').on('input', scheduleFilterTestUsers);
         $('#filterUsersOnCurrentTemplate').on('change', function () {
             filterTestUserOptions($('#testUserFilter').val());
         });
@@ -1596,10 +1630,17 @@
             goBadgeTemplate(tid);
         });
 
-        // 初始同步「此用戶模板」＋名單
-        testUsersData.forEach(refreshUserEffectiveMeta);
-        syncUserTemplateSelectFromTestUser();
-        refreshCurrentTemplateUsersBox();
+        // 初始：懶載入少量測試用戶（唔 dump 全表）
+        (async function initBadgeTestUsers() {
+            try {
+                await fetchTestUsers({ q: '', onlyCurrent: false, limit: 40 });
+                renderTestUserSelect();
+            } catch (e) {
+                console.error('initBadgeTestUsers', e);
+                renderTestUserSelect();
+            }
+            refreshCurrentTemplateUsersBox();
+        })();
 
         $('#badgeTemplateSelect').on('change', function () {
             const nextId = ($(this).val() || '').trim();

@@ -156,14 +156,17 @@ async function loadEventLeanWithUsers(Event, eventId) {
     const eid = toObjectId(eventId);
     if (!eid) return null;
 
-    const meta = await Event.findById(eid).select('-users -guestList').lean();
+    const metaP = Event.findById(eid).select('-users -guestList').lean();
+    const usersP = EventUser.find({ eventId: eid, listType: 'rsvp' }).lean();
+    const [meta, colUsers] = await Promise.all([metaP, usersP]);
     if (!meta) return null;
 
     if (usesUserCollection(meta)) {
-        meta.users = await EventUser.find({ eventId: eid, listType: 'rsvp' }).lean();
+        meta.users = colUsers || [];
         return meta;
     }
 
+    // embedded：仍讀 Event.users
     return Event.findById(eid).lean();
 }
 

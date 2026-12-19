@@ -7,6 +7,7 @@ const cors = require('cors');
 const mongoose = require('mongoose');
 const http = require('http');
 const session = require('express-session');
+const compression = require('compression');
 const flash = require('connect-flash');
 const usersRouter = require('./routes/users');
 const websiteRouter = require('./routes/websites');
@@ -63,10 +64,11 @@ if (corsEnabled) {
     app.use(cors(corsOptions));
 }
 
+app.use(compression());
+
 // Stripe webhook 需 raw body 驗證簽名，必須在 express.json() 之前註冊
 app.post('/web/webhook/stripe', express.raw({ type: 'application/json' }), eventsController.stripeWebhook);
 
-// 中間件
 app.use(express.json({ limit: '1mb' })); // 解析 JSON（自訂表單大圖請用 multipart，勿塞 base64）
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(session({
