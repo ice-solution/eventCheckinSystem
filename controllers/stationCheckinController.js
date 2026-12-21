@@ -220,8 +220,9 @@ function sanitizeStationSheetName(name, usedNames) {
 
 function stationCheckInsToAoa(rows) {
     return [
-        ['name', 'email', 'phone', 'checkedInAt', 'checkedInBy'],
+        ['_id', 'name', 'email', 'phone', 'checkedInAt', 'checkedInBy'],
         ...rows.map((r) => [
+            r.userId != null ? String(r.userId) : '',
             r.name,
             r.email,
             r.phone,
