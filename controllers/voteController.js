@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const Vote = require('../model/Vote');
 const Event = require('../model/Event');
+const EventUser = require('../model/EventUser');
+const { usesUserCollection } = require('../utils/eventUsers');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -71,12 +73,6 @@ function normalizeEmail(email) {
     return String(email || '').trim().toLowerCase();
 }
 
-function findRsvpUserByEmail(event, email) {
-    const target = normalizeEmail(email);
-    if (!target) return null;
-    return (event.users || []).find((u) => normalizeEmail(u.email) === target) || null;
-}
-
 /** 只拎匹配 email 嘅一位 RSVP user，唔拉成份 Event（users/guestList 好大） */
 async function findRsvpUserByEmailFast(eventId, email) {
     const target = normalizeEmail(email);
@@ -84,6 +80,18 @@ async function findRsvpUserByEmailFast(eventId, email) {
         return { ok: false, reason: 'invalid' };
     }
     const oid = new mongoose.Types.ObjectId(eventId);
+    const meta = await Event.findById(oid).select('usersStorageMode').lean();
+    if (!meta) return { ok: false, reason: 'event_missing' };
+    if (usesUserCollection(meta)) {
+        const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const user = await EventUser.findOne({
+            eventId: oid,
+            listType: 'rsvp',
+            email: new RegExp(`^\\s*${escaped}\\s*$`, 'i')
+        }).lean();
+        if (!user) return { ok: false, reason: 'not_in_rsvp' };
+        return { ok: true, user };
+    }
     const rows = await Event.aggregate([
         { $match: { _id: oid } },
         {

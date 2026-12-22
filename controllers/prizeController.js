@@ -3,6 +3,7 @@ const Event = require('../model/Event');
 const multer = require('multer');
 const path = require('path');
 const XLSX = require('xlsx');
+const { getEventMeta } = require('../utils/eventLean');
 
 // 設置 multer 來處理獎品圖片上傳
 const uploadPrizeImage = multer.diskStorage({
@@ -152,7 +153,7 @@ exports.deleteAllPrizes = async (req, res) => {
     const { eventId } = req.params;
     
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ success: false, message: 'Event not found' });
         }
@@ -174,7 +175,7 @@ exports.deleteAllPrizes = async (req, res) => {
 exports.renderPrizeList = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found');
         }
@@ -191,7 +192,7 @@ exports.renderPrizeList = async (req, res) => {
 exports.renderCreatePrize = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found');
         }
@@ -207,7 +208,7 @@ exports.renderCreatePrize = async (req, res) => {
 exports.renderEditPrize = async (req, res) => {
     const { eventId, prizeId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         const prize = await Prize.findById(prizeId);
         
         if (!event) {
@@ -267,7 +268,7 @@ exports.batchUploadPrizes = async (req, res) => {
         }
 
         // 查詢事件以確保存在
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ success: false, message: 'Event not found' });
         }
@@ -384,7 +385,7 @@ exports.downloadSampleFile = async (req, res) => {
     const { eventId } = req.params;
 
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found');
         }

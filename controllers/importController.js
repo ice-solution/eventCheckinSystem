@@ -4,6 +4,12 @@ const Event = require('../model/Event'); // 確保引入 User 模型
 const FormConfig = require('../model/FormConfig');
 const formConfigController = require('./formConfigController');
 const { ensureUserNameField } = require('../utils/userDisplayName');
+const {
+    getRsvpUsers,
+    replaceRsvpUsers,
+    loadEventMeta,
+    userToPlain
+} = require('../utils/eventUsers');
 
 /** Event.users.name 仍為 schema 必填；表單若改用 firstname/lastname 需自動組回 name */
 function applyImportDisplayName(userData, expectedFields) {
@@ -97,15 +103,10 @@ function normalizeComparableValue(v) {
 }
 
 function findUserByIncomingId(users, incomingId) {
-    if (!incomingId) return null;
+    if (!incomingId || !Array.isArray(users)) return null;
     const normalizedIncoming = String(incomingId).trim().toLowerCase();
     if (!normalizedIncoming) return null;
 
-    // 先走 mongoose subdoc id()（最快）
-    const byId = users.id(incomingId);
-    if (byId) return byId;
-
-    // 再做字串比對（避免 excel / 格式差異造成 cast 不穩）
     return users.find(u => {
         const currentId = u && u._id ? String(u._id).trim().toLowerCase() : '';
         return currentId === normalizedIncoming;
@@ -117,7 +118,7 @@ exports.getImportUserPage = async (req, res) => {
 
     try {
         // 查詢事件以檢查是否存在
-        const event = await Event.findById(eventId);
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('找不到活動 ID'); // 如果事件不存在，返回 404 錯誤
         }
@@ -141,10 +142,14 @@ exports.importUsers = async (req, res) => {
         }
 
         // 查詢事件以確保存在
-        const event = await Event.findById(eventId);
+        const event = await loadEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).send('Event not found');
         }
+        // 用 plain array 操作，最後 replaceRsvpUsers 一次過寫入
+        const users = (await getRsvpUsers(Event, eventId, event))
+            .map((u) => userToPlain(u))
+            .filter(Boolean);
 
         const { fields: expectedFields } = await getImportFieldDefinitions(eventId);
         if (!expectedFields || expectedFields.length === 0) {
@@ -213,9 +218,9 @@ exports.importUsers = async (req, res) => {
                 mappedData[fieldName] = value;
             });
 
-            const existingUser = incomingId ? findUserByIncomingId(event.users, incomingId) : null;
+            const existingUser = incomingId ? findUserByIncomingId(users, incomingId) : null;
             const existingUserIndex = existingUser
-                ? event.users.findIndex(u => String(u._id) === String(existingUser._id))
+                ? users.findIndex(u => String(u._id) === String(existingUser._id))
                 : -1;
 
             if (existingUser) {
@@ -241,9 +246,7 @@ exports.importUsers = async (req, res) => {
                 }
 
                 if (changedFields.length > 0 || checkInChanged) {
-                    const mergedUser = typeof existingUser.toObject === 'function'
-                        ? existingUser.toObject({ minimize: false })
-                        : { ...existingUser };
+                    const mergedUser = { ...existingUser };
                     expectedFields.forEach(fieldName => {
                         mergedUser[fieldName] = mappedData[fieldName];
                     });
@@ -254,7 +257,7 @@ exports.importUsers = async (req, res) => {
                     mergedUser.modified_at = now;
                     const namedUser = applyImportDisplayName(mergedUser, expectedFields);
                     if (existingUserIndex >= 0) {
-                        event.users.set(existingUserIndex, namedUser);
+                        users[existingUserIndex] = namedUser;
                     }
                     updatedCount += 1;
                     hasAnyUserMutation = true;
@@ -296,12 +299,17 @@ exports.importUsers = async (req, res) => {
                 }
 
                 const newUser = applyImportDisplayName({
+                    point: 0,
+                    role: 'guests',
+                    paymentStatus: 'unpaid',
+                    applicationCompleted: false,
+                    scannedTreasureItems: [],
                     ...mappedData,
                     isCheckIn: hasCheckInColumn ? parseBooleanCell(row[headerIndexMap.get('isCheckIn')]) : false,
                     create_at: now,
                     modified_at: now
                 }, expectedFields);
-                event.users.push(newUser);
+                users.push(newUser);
                 createdCount += 1;
                 hasAnyUserMutation = true;
                 if (details.length < maxDetailRows) {
@@ -316,13 +324,11 @@ exports.importUsers = async (req, res) => {
             }
         }
 
-        // users 子文件包含 strict:false 的動態欄位；批量更新時顯式標記可避免「計數成功但未落庫」
-        // schema 仍要求 name：舊資料或 firstname/lastname 匯入若缺 name，save 會整批失敗
-        const backfilledNameCount = fillMissingUserNames(event.users);
+        // schema 仍要求 name：舊資料或 firstname/lastname 匯入若缺 name，需補上
+        const backfilledNameCount = fillMissingUserNames(users);
         if (hasAnyUserMutation || backfilledNameCount > 0) {
-            event.markModified('users');
+            await replaceRsvpUsers(Event, eventId, users, event);
         }
-        await event.save(); // 保存事件
 
         // 返回導入成功的響應
         res.status(201).send(`
@@ -406,8 +412,9 @@ exports.downloadCurrentUsersFile = async (req, res) => {
     const { eventId } = req.params;
 
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadEventMeta(Event, eventId);
         if (!event) return res.status(404).send('Event not found');
+        const exportUsers = await getRsvpUsers(Event, eventId, event);
 
         const { fields: expectedFields } = await getImportFieldDefinitions(eventId);
         if (!expectedFields || expectedFields.length === 0) {
@@ -417,7 +424,7 @@ exports.downloadCurrentUsersFile = async (req, res) => {
         const header = ['_id', ...expectedFields, 'isCheckIn'];
         const rows = [header];
 
-        (event.users || []).forEach(user => {
+        (exportUsers || []).forEach(user => {
             const row = [];
             row.push(user && user._id ? String(user._id) : '');
             expectedFields.forEach(fieldName => {

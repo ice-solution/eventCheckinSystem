@@ -6,6 +6,8 @@ const path = require('path');
 const fs = require('fs');
 const { registerBadgeFonts, formatCanvasFont, getBadgeFontCatalog, getDefaultBadgeFontFamily, getBadgeFontCssUrl } = require('../utils/badgeFonts');
 const { resolveUserDisplayName } = require('../utils/userDisplayName');
+const { getRsvpUsers, findRsvpUserInEvent } = require('../utils/eventUsers');
+const { getEventMeta } = require('../utils/eventLean');
 
 // 動態載入 canvas（如果可用）
 let createCanvas, loadImage;
@@ -23,7 +25,7 @@ try {
 exports.renderBadgeDesignPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         if (!event) {
             return res.status(404).json({ message: 'Event not found' });
         }
@@ -42,7 +44,8 @@ exports.renderBadgeDesignPage = async (req, res) => {
             await badgeConfig.save();
         }
         
-        const testUsers = (event.users || []).map((u) => {
+        const rsvpUsers = await getRsvpUsers(Event, eventId, event);
+        const testUsers = (rsvpUsers || []).map((u) => {
             const obj = u.toObject ? u.toObject({ minimize: false }) : u;
             const name = resolveUserDisplayName(obj) || '';
             const email = (obj.email && String(obj.email).trim()) || '';
@@ -128,20 +131,22 @@ exports.generateTestImage = async (req, res) => {
         }
         
         // 嘗試從 event 中取得實際用戶資料
-        const event = await Event.findById(eventId);
+        const event = await getEventMeta(Event, eventId);
         let testData;
         let usedRealUser = false;
         
-        if (event && event.users && event.users.length > 0) {
-            let user = null;
-            if (userId) {
-                user = event.users.id(userId);
-                if (!user) {
-                    return res.status(404).json({ message: 'User not found' });
-                }
-            } else {
-                user = event.users[0];
+        let user = null;
+        if (event && userId) {
+            user = await findRsvpUserInEvent(Event, eventId, userId, event);
+            if (!user) {
+                return res.status(404).json({ message: 'User not found' });
             }
+        } else if (event) {
+            const rsvpUsers = await getRsvpUsers(Event, eventId, event);
+            user = (rsvpUsers && rsvpUsers[0]) || null;
+        }
+
+        if (user) {
             const userObject = user.toObject ? user.toObject({ minimize: false }) : user;
             
             testData = {
@@ -195,14 +200,14 @@ exports.generateUserBadgeImage = async (eventId, userId) => {
         throw err;
     }
 
-    const event = await Event.findById(eventId);
+    const event = await getEventMeta(Event, eventId);
     if (!event) {
         const err = new Error('Event not found');
         err.status = 404;
         throw err;
     }
 
-    const user = event.users.id(userId);
+    const user = await findRsvpUserInEvent(Event, eventId, userId, event);
     if (!user) {
         const err = new Error('User not found');
         err.status = 404;

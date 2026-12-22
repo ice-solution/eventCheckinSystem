@@ -1,5 +1,15 @@
 const Event = require('../model/Event');
 const mongoose = require('mongoose');
+const {
+    attachRsvpUsers,
+    loadEventDocWithUsers,
+    rsvpUsersOf,
+    findDocUser
+} = require('../utils/eventDocUsers');
+
+function loadStationEvent(eventId) {
+    return loadEventDocWithUsers(Event, eventId);
+}
 
 function operatorName(req) {
     if (req.session && req.session.user && req.session.user.username) {
@@ -17,8 +27,7 @@ function findStation(event, stationId) {
 }
 
 function findUser(event, userId) {
-    if (!event.users) return null;
-    return event.users.id(userId);
+    return findDocUser(event, userId);
 }
 
 function alreadyCheckedIn(event, stationId, userId) {
@@ -84,7 +93,7 @@ function countByStation(event) {
 exports.renderStationCheckinPage = async (req, res) => {
     const { eventId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).send('Event not found');
 
         const counts = countByStation(event);
@@ -145,7 +154,7 @@ function formatHkDateTime(value) {
 exports.renderStationDetailPage = async (req, res) => {
     const { eventId, stationId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).send('Event not found');
         const station = findStation(event, stationId);
         if (!station) return res.status(404).send('Station not found');
@@ -166,7 +175,7 @@ exports.renderStationDetailPage = async (req, res) => {
             .map((u) => serializeListUser(u, checkedInUserIds.has(String(u._id))));
 
         // 可加入 section list 的 RSVP 用戶：僅已進場、且尚未在名單內
-        const addableUsers = (event.users || [])
+        const addableUsers = rsvpUsersOf(event)
             .filter((u) => !!u.isCheckIn && !allowedSet.has(String(u._id)))
             .map((u) => ({
                 _id: u._id,
@@ -226,7 +235,7 @@ exports.exportStationCheckIns = async (req, res) => {
     const { eventId, stationId } = req.params;
     try {
         const XLSX = require('xlsx');
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -270,7 +279,7 @@ exports.createStation = async (req, res) => {
         if (!trimmed) {
             return res.status(400).json({ message: 'Station name is required' });
         }
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
 
         event.checkInStations = event.checkInStations || [];
@@ -299,7 +308,7 @@ exports.updateStation = async (req, res) => {
     const { eventId, stationId } = req.params;
     const { name, description, enabled, order } = req.body || {};
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -329,7 +338,7 @@ exports.updateStation = async (req, res) => {
 exports.deleteStation = async (req, res) => {
     const { eventId, stationId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -355,6 +364,7 @@ exports.deleteStation = async (req, res) => {
  * 若站點有 Section List，用戶必須在名單內
  */
 async function performStationCheckIn(event, stationId, userId, checkedInBy) {
+    await attachRsvpUsers(event);
     const station = findStation(event, stationId);
     if (!station) {
         return { status: 404, body: { message: 'Station not found' } };
@@ -442,7 +452,7 @@ exports.checkInToStation = async (req, res) => {
         if (!mongoose.Types.ObjectId.isValid(userId)) {
             return res.status(400).json({ message: 'Invalid userId' });
         }
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
 
         const result = await performStationCheckIn(event, stationId, userId, operatorName(req));
@@ -468,7 +478,7 @@ exports.uncheckStationCheckIn = async (req, res) => {
             return res.status(400).json({ message: 'Invalid userId' });
         }
 
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
 
         const station = findStation(event, stationId);
@@ -524,7 +534,7 @@ exports.addUsersToStationList = async (req, res) => {
             }
         }
 
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -590,7 +600,7 @@ exports.exportStationSectionListTemplate = async (req, res) => {
     const { eventId, stationId } = req.params;
     try {
         const XLSX = require('xlsx');
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -599,7 +609,7 @@ exports.exportStationSectionListTemplate = async (req, res) => {
         const header = ['_id', 'name', 'email', 'phone', 'isCheckIn', 'include'];
         const rows = [header];
 
-        (event.users || []).forEach((u) => {
+        rsvpUsersOf(event).forEach((u) => {
             const id = u && u._id ? String(u._id) : '';
             if (!id) return;
             rows.push([
@@ -655,7 +665,7 @@ exports.importStationSectionList = async (req, res) => {
                 return res.status(400).json({ message: 'No file uploaded' });
             }
 
-            const event = await Event.findById(eventId);
+            const event = await loadStationEvent(eventId);
             if (!event) return res.status(404).json({ message: 'Event not found' });
             const station = findStation(event, stationId);
             if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -765,7 +775,7 @@ exports.removeUserFromStationList = async (req, res) => {
             return res.status(400).json({ message: 'Invalid userId' });
         }
 
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -800,7 +810,7 @@ exports.removeUserFromStationList = async (req, res) => {
 exports.getStationSectionList = async (req, res) => {
     const { eventId, stationId } = req.params;
     try {
-        const event = await Event.findById(eventId);
+        const event = await loadStationEvent(eventId);
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const station = findStation(event, stationId);
         if (!station) return res.status(404).json({ message: 'Station not found' });
@@ -881,12 +891,13 @@ exports.listStationCheckIns = async (req, res) => {
 exports.getUserStationCheckIns = async (req, res) => {
     const { eventId, userId } = req.params;
     try {
-        const event = await Event.findById(eventId).select({
+        const event = await attachRsvpUsers(await Event.findById(eventId).select({
             users: 1,
             checkInStations: 1,
             stationCheckIns: 1,
             owner: 1,
-        });
+            usersStorageMode: 1,
+        }));
         if (!event) return res.status(404).json({ message: 'Event not found' });
         const user = findUser(event, userId);
         if (!user) return res.status(404).json({ message: 'User not found' });

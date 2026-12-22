@@ -12,6 +12,15 @@ const formConfigController = require('../controllers/formConfigController');
 const eventsController = require('../controllers/eventsController');
 const stationCheckinController = require('../controllers/stationCheckinController');
 const badgeController = require('../controllers/badgeController');
+const {
+  getRsvpUsers,
+  findRsvpUserInEvent,
+  updateRsvpUserFields,
+  removeRsvpUsers
+} = require('../utils/eventUsers');
+const { attachRsvpUsers } = require('../utils/eventDocUsers');
+
+const IPAD_USER_EVENT_FIELDS = { owner: 1, seatingArrangement: 1, usersStorageMode: 1 };
 
 const router = express.Router();
 
@@ -203,7 +212,7 @@ router.get('/events', authenticateJwt, async (req, res) => {
 router.get('/events/:eventId/users', authenticateJwt, async (req, res) => {
   const { eventId } = req.params;
   try {
-    const event = await Event.findById(eventId).select({ users: 1, owner: 1, seatingArrangement: 1 });
+    const event = await Event.findById(eventId).select(IPAD_USER_EVENT_FIELDS).lean();
     if (!event) {
       return res.status(404).json({ message: 'Event not found' });
     }
@@ -213,7 +222,8 @@ router.get('/events/:eventId/users', authenticateJwt, async (req, res) => {
     }
 
     const seatingLookup = buildSeatingLookup(event.seatingArrangement);
-    const users = (event.users || []).map((u) => attachSeatingFields(userDocToObject(u), seatingLookup));
+    const rsvpUsers = await getRsvpUsers(Event, eventId, event);
+    const users = (rsvpUsers || []).map((u) => attachSeatingFields(userDocToObject(u), seatingLookup));
     return res.json(users);
   } catch (err) {
     console.error('iPad API get users by event error:', err);
@@ -262,7 +272,7 @@ router.get('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
 
   try {
     // 檢查權限：確認 event 存在且用戶有權限
-    const event = await Event.findById(eventId).select({ users: 1, owner: 1, seatingArrangement: 1 });
+    const event = await Event.findById(eventId).select(IPAD_USER_EVENT_FIELDS).lean();
     if (!event) {
       return res.status(404).json({ message: 'Event not found' });
     }
@@ -272,7 +282,7 @@ router.get('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
     }
 
     // 查找用戶
-    const user = event.users.id(userId);
+    const user = await findRsvpUserInEvent(Event, eventId, userId, event);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
@@ -293,7 +303,7 @@ router.put('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
 
   try {
     // 檢查權限：確認 event 存在且用戶有權限
-    const event = await Event.findById(eventId).select({ users: 1, owner: 1, seatingArrangement: 1 });
+    const event = await Event.findById(eventId).select(IPAD_USER_EVENT_FIELDS).lean();
     if (!event) {
       return res.status(404).json({ message: 'Event not found' });
     }
@@ -303,48 +313,42 @@ router.put('/events/:eventId/users/:userId', authenticateJwt, async (req, res) =
     }
 
     // 查找用戶
-    const user = event.users.id(userId);
+    const user = await findRsvpUserInEvent(Event, eventId, userId, event);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
+    const $set = {};
+    const $unset = {};
+
     // 處理 isCheckIn 特殊邏輯（和 eventsController.updateUser 一樣）
-    let checkInUpdated = false;
     if (typeof updateData.isCheckIn !== 'undefined') {
       if (!user.isCheckIn && updateData.isCheckIn === true) {
-        user.isCheckIn = true;
-        user.checkInAt = new Date();
-        checkInUpdated = true;
+        $set.isCheckIn = true;
+        $set.checkInAt = new Date();
       } else if (updateData.isCheckIn === false) {
-        user.isCheckIn = false;
-        user.checkInAt = undefined;
-        checkInUpdated = true;
+        $set.isCheckIn = false;
+        $unset.checkInAt = '';
       }
     }
 
     // 更新其他字段（排除內部字段）
-    const excludedFields = ['_id', '__v', 'isCheckIn', 'checkInAt', 'create_at', 'modified_at', ...IPAD_SEATING_FIELD_NAMES];
+    const excludedFields = ['_id', '__v', 'isCheckIn', 'checkInAt', 'create_at', 'modified_at', 'eventId', 'listType', ...IPAD_SEATING_FIELD_NAMES];
     Object.keys(updateData).forEach(key => {
       if (!excludedFields.includes(key) && updateData[key] !== undefined) {
-        user[key] = updateData[key];
+        $set[key] = updateData[key];
       }
     });
 
-    user.modified_at = new Date();
+    $set.modified_at = new Date();
 
-    // 標記為已修改
-    if (checkInUpdated) {
-      user.markModified('isCheckIn');
-      if (user.checkInAt) {
-        user.markModified('checkInAt');
-      }
-    }
-    event.markModified('users');
+    await updateRsvpUserFields(Event, eventId, userId, { $set, $unset }, event);
 
-    await event.save();
+    const updated = { ...userDocToObject(user), ...$set };
+    Object.keys($unset).forEach((key) => { delete updated[key]; });
 
     const seatingLookup = buildSeatingLookup(event.seatingArrangement);
-    return res.json(attachSeatingFields(userDocToObject(user), seatingLookup));
+    return res.json(attachSeatingFields(updated, seatingLookup));
   } catch (err) {
     console.error('iPad API update user checkin error:', err);
     return res.status(500).json({ message: 'Server error' });
@@ -393,7 +397,7 @@ router.delete('/events/:eventId/users/:userId', authenticateJwt, async (req, res
 
   try {
     // 檢查權限：確認 event 存在且用戶有權限
-    const event = await Event.findById(eventId).select({ users: 1, owner: 1 });
+    const event = await Event.findById(eventId).select({ owner: 1, usersStorageMode: 1 }).lean();
     if (!event) {
       return res.status(404).json({ message: 'Event not found' });
     }
@@ -402,15 +406,12 @@ router.delete('/events/:eventId/users/:userId', authenticateJwt, async (req, res
       return;
     }
 
-    // 查找用戶的索引
-    const userIndex = event.users.findIndex(user => user._id.toString() === userId);
-    if (userIndex === -1) {
+    const user = await findRsvpUserInEvent(Event, eventId, userId, event);
+    if (!user) {
       return res.status(404).json({ message: 'User not found in this event' });
     }
 
-    // 從用戶數組中移除用戶
-    event.users.splice(userIndex, 1);
-    await event.save();
+    await removeRsvpUsers(Event, eventId, [userId], event);
 
     return res.json({ message: 'User deleted successfully' });
   } catch (err) {
@@ -650,7 +651,7 @@ router.get('/events/:eventId/users/:userId/station-checkins', authenticateJwt, a
 // ── LuckyDraw Control Panel（外部 App：Socket 同步畫面 + HTTP 寫庫）──
 async function assertIpadEvent(req, res) {
   const { eventId } = req.params;
-  const event = await Event.findById(eventId);
+  const event = await attachRsvpUsers(await Event.findById(eventId));
   if (!event) {
     res.status(404).json({ message: 'Event not found' });
     return null;

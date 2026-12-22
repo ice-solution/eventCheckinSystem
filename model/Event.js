@@ -209,7 +209,19 @@ const eventSchema = new mongoose.Schema({
         size: { type: Number, required: true }, // 文件大小（字節）
         mimeType: { type: String, required: true }, // MIME 類型
         uploadedAt: { type: Date, default: Date.now } // 上傳時間
-    }]
+    }],
+    /**
+     * RSVP users 儲存模式（EventUser collection 遷移用）
+     * - embedded：只用 Event.users（舊）
+     * - dual：Event.users 同 eventusers collection 並存（遷移中／可 rollback）
+     * - collection：只用 eventusers（切換完成後）
+     */
+    usersStorageMode: {
+        type: String,
+        enum: ['embedded', 'dual', 'collection'],
+        default: 'embedded'
+    },
+    usersMigratedAt: { type: Date }
 });
 
 // 在保存之前更新 modified_at 字段
